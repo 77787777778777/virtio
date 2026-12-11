@@ -1250,20 +1250,20 @@ vser_dev_port_write (struct vser *s, uint32_t port_id, const void *data,
               (const uint8_t *) data + done, chunk);
       p->out_len[slot] = chunk;
 
-      /* Deferred post closes the head race: post_head_deferred
-         links the descriptor chain and records the head under
-         q->lock WITHOUT notifying, so the device cannot see (let
-         alone complete) the buffer until the explicit notify
-         below, by which point out_heads[slot] is recorded under
-         out_lock.  A consumer popping in between therefore always
-         finds the head it is looking for (previously the head was
-         stored after the notifying post returned, leaving a
-         narrow window where an instant completion missed).  The
-         state must read POSTED before the notify for the same
-         reason. */
+      /* Hold out_lock across the deferred post and the notify: the
+         post publishes the chain in the avail ring and stores the
+         head only afterwards, so a completion exposed by another
+         poster's notify and popped by the consumer before the head
+         store would match no POSTED slot, be dropped as a bad
+         completion, and leave this poster waiting forever.  The
+         consumer matches under out_lock, so holding it here
+         serializes the match after the head store.  (The consumer
+         pops under q->lock alone and takes out_lock afterwards, so
+         it never holds both; the nesting here is out_lock ->
+         q->lock.)  The state must read POSTED before the notify
+         for the same reason. */
       pthread_mutex_lock (&p->out_lock);
       p->out_state[slot] = VSER_OUT_POSTED;
-      pthread_mutex_unlock (&p->out_lock);
 
       {
         struct virtio_buf buf;
@@ -1277,6 +1277,7 @@ vser_dev_port_write (struct vser *s, uint32_t port_id, const void *data,
         if (!err)
           virtio_queue_notify (&p->outq);
       }
+      pthread_mutex_unlock (&p->out_lock);
       if (err)
         {
           pthread_mutex_lock (&p->out_lock);

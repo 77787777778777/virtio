@@ -218,16 +218,22 @@ virtio_pool_submit (struct virtio_slot_pool *p, struct virtio_queue *q,
   uint16_t head;
   error_t err;
 
-  /* Post without the kick and register the slot before kicking: the
-     device can complete a chain the moment it sees it, and a reap that
-     pops a completion with no registered head logs a foreign id,
-     latches pool_error_seq (failing every waiter with EIO) and leaks
-     the in-flight slot.  */
+  /* Hold p->lock across the deferred post and the head registration:
+     the post publishes the chain in the avail ring, and another
+     thread's kick can expose it to the device (and a reap on any
+     thread can pop its completion) before a post-then-register
+     sequence records the head.  That reap logs a foreign completion
+     id, latches pool_error_seq (failing every waiter with EIO), and
+     leaks the in-flight slot when its waiter times out.  Reaps take
+     p->lock before q->lock, so this order matches theirs. */
+  pthread_mutex_lock (&p->lock);
   err = virtio_queue_post_head_deferred (q, bufs, nbufs, &head);
   if (err)
-    return err;
+    {
+      pthread_mutex_unlock (&p->lock);
+      return err;
+    }
 
-  pthread_mutex_lock (&p->lock);
   p->head2slot[head] = slot;
   /* slot_used is already set: alloc reserved the slot, so another
      submitter cannot have taken it in the fill/post window.  */
