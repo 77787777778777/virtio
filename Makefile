@@ -388,9 +388,10 @@ $(O)vserDeviceReply.c $(O)vser-device-reply_S.h: $(O)vser-device-reply.sdefsi
 	    -sheader /dev/null $<
 
 # A legacy-only translator build generates its device server from a
-# filtered copy of the current defs.  The filter removes only the two
-# trailing MSI-X routine declarations; all preceding routine order and
-# subsystem IDs therefore stay identical to the pre-MSI-X contract.
+# filtered copy of the current defs.  The filter removes the two
+# trailing MSI-X routine declarations when present (headers without
+# them need no filtering); all preceding routine order and subsystem
+# IDs therefore stay identical to the pre-MSI-X contract.
 device-legacy.defs: $(HURD_INCLUDE)/device/device.defs
 	@mkdir -p $(dir $@)
 	sed -e '/^routine device_intr_alloc_msi(/,/);$$/d' \
@@ -399,7 +400,8 @@ device-legacy.defs: $(HURD_INCLUDE)/device/device.defs
 	    echo "virtio: legacy device.defs filter left an MSI-X routine" >&2; \
 	    rm -f $@.tmp; exit 1; \
 	fi
-	@_want=$$(grep -c '^routine ' $<); _want=$$((_want - 2)); \
+	@_want=$$(grep -c '^routine ' $<); \
+	 if grep -Eq '^routine device_intr_(alloc|release)_msi\(' $<; then _want=$$((_want - 2)); fi; \
 	 _got=$$(grep -c '^routine ' $@.tmp); \
 	 if [ "$$_got" != "$$_want" ]; then \
 	    echo "virtio: legacy device.defs filter kept $$_got routines, want $$_want" >&2; \
