@@ -47,28 +47,47 @@
 #define VBALLOON_VQ_DEFLATE 1
 
 /* Batching: one posting is one descriptor carrying an array of PFNs, so
-   the batch is bounded by the DMA buffer, not the ring.  Chunks are what
-   one vm_allocate_contiguous call hands out.  */
+   the batch is bounded by the DMA buffer, not the ring.  A chunk is one
+   allocation attempt: contiguous when Mach can place the buddy block,
+   otherwise the same number of scattered wired pages.  16 pages keeps a
+   contiguous request below GNU Mach's 4 MiB placement limit; the
+   scattered fallback exists for when that block cannot be placed.  */
 #define VBALLOON_PFN_SHIFT   12
 #define VBALLOON_BATCH_MAX   64
 #define VBALLOON_CHUNK_PAGES 16
+
+/* How one chunk's pages were obtained.  Contiguous chunks rely on
+   vm_allocate_contiguous leaving the mapping wired; scattered chunks are
+   explicitly wired with vm_wire(VM_PROT_READ|VM_PROT_WRITE) and unwired
+   again before vm_deallocate.  The distinction matters only for teardown:
+   explicit wiring is a refcounted hold that must be dropped exactly once,
+   in reverse order, before the range is deallocated.  */
+enum vballoon_chunk_kind
+{
+  VBALLOON_CHUNK_CONTIGUOUS,
+  VBALLOON_CHUNK_SCATTERED
+};
+
+/* One driver-owned backing allocation.  pfns[i] is the PFN of virtual
+   page i (the contiguous run base+i when kind is contiguous).  Pages
+   [0, held) are in the balloon; [held, held+pending) have been posted on
+   the deflate queue and stay mapped until the used-ring ack returns them
+   to Mach, so the host is told before any page becomes reusable
+   (MUST_TELL_HOST).  The whole chunk stays wired/mapped until its last
+   held page is acked back, then it is unwired if needed and freed.  */
+struct vballoon_chunk {
+  vm_address_t vaddr;
+  uint32_t *pfns;      /* one entry per page, in page order */
+  enum vballoon_chunk_kind kind;
+  uint32_t total;
+  uint32_t held;
+  uint32_t pending;
+};
 
 /* Convergence loop tick, and the per-batch completion bound (the fallback
    for a lost interrupt, not the normal completion path).  */
 #define VBALLOON_TICK_SEC 1
 #define VBALLOON_TIMEOUT  30
-
-/* One physically contiguous, driver-owned backing allocation.  Pages
-   [0, held) are in the balloon; [held, held+pending) have been posted on
-   the deflate queue and stay mapped until the used-ring ack returns them
-   to Mach.  */
-struct vballoon_chunk {
-  vm_address_t vaddr;
-  uint64_t paddr;
-  uint32_t total;
-  uint32_t held;
-  uint32_t pending;
-};
 
 struct vballoon_pool {
   struct virtio_pci_dev *pci;
@@ -96,6 +115,9 @@ struct vballoon {
 };
 
 extern int vballoon_verbose;
+/* Take over a device another driver still owns (status != 0).  Set by
+   --force; the bring-up claim check refuses without it.  */
+extern int vballoon_force_takeover;
 
 /* virtio-balloon.c */
 error_t vballoon_start_device (const char *override);
@@ -105,6 +127,7 @@ error_t vballoon_converge (void);
 
 /* virtio-balloon-dev.c */
 error_t vballoon_dev_init (struct vballoon *, const char *override);
+error_t vballoon_dev_claim_check (struct vballoon *);
 uint32_t vballoon_dev_read_target (struct vballoon *);
 void vballoon_dev_set_actual (struct vballoon *, uint32_t);
 error_t vballoon_dev_inflate (struct vballoon *, uint32_t want, uint32_t *got);
@@ -115,11 +138,14 @@ void vballoon_dev_quiesce (struct vballoon *);
 
 /* virtio-balloon-mem.c */
 void vballoon_mem_init (struct vballoon_pool *, struct virtio_pci_dev *);
+void vballoon_mem_fini (struct vballoon_pool *);
 uint32_t vballoon_pool_held (struct vballoon_pool *);
 error_t vballoon_mem_grab (struct vballoon_pool *, uint32_t want,
                            uint32_t *pfns, uint32_t *count);
 error_t vballoon_mem_release_begin (struct vballoon_pool *, uint32_t want,
                                     uint32_t *pfns, uint32_t *count);
 void vballoon_mem_release_commit (struct vballoon_pool *);
+void vballoon_mem_release_rollback (struct vballoon_pool *, uint32_t count);
+void vballoon_mem_grab_rollback (struct vballoon_pool *, uint32_t count);
 
 #endif /* VIRTIO_BALLOON_H */

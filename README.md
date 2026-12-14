@@ -248,16 +248,23 @@ Options:
 - `--status`: print the device's current target/actual and exit; reads the
   config region only, so it never resets or disturbs a running driver
 - `--verbose`: log every inflate/deflate completion
+- `--force`: take over a balloon device another driver still owns
+  (device status != 0), e.g. one a crashed daemon left behind; without
+  it bring-up refuses with `EBUSY` and leaves the device untouched
+- `--transport=auto|legacy|modern`: select the virtio PCI transport
+  (auto prefers legacy when offered, else modern)
 
 Runtime logs (stderr) show the initial target, every batch's page counts and
 the reported `actual`, and bring-up/teardown diagnostics.
 
 ## Balloon protocol notes
 
-MVP scope is the classic inflate/deflate pair only: legacy PCI transport,
-no stats/free-page-hint/reporting/poison features, no deflate-on-OOM.
+MVP scope is the classic inflate/deflate pair only: no
+stats/free-page-hint/reporting/poison features, no deflate-on-OOM.
 The only accepted feature is `VIRTIO_BALLOON_F_MUST_TELL_HOST`, accepted
 when offered; the deflate path enforces its ordering regardless.
+Transports: legacy PCI by default, modern (virtio 1.x) when offered or
+forced with `--transport=modern`.
 Interrupts use the shared single-vector MSI-X path when the device
 offers it (see "QEMU and MSI-X" above), INTx otherwise.
 
@@ -266,10 +273,14 @@ Both queues carry driver-written, device-readable arrays of little-endian
 is fixed: a page counts towards `actual` only after the used ring has
 acknowledged the batch carrying it, and pages selected for deflation stay
 mapped until that acknowledgement, so the host is always told before a page
-is reusable. The page pool is driver-owned `vm_allocate_contiguous` chunks
-of 16 pages; chunk granularity and allocation failures bound the reachable
-balloon size. The convergence loop wakes on config-change interrupts with a
-1 s tick, and shutdown deflates best-effort before resetting the device.
+is reusable. The page pool is driver-owned chunks of 16 pages: contiguous
+`vm_allocate_contiguous` chunks when Mach can place the block, otherwise
+scattered pages wired resident with `vm_wire` and enumerated with
+`vm_pages_phys`; both strategies give the host only resident, immovable
+pages. Chunk granularity and genuine allocation failures bound the
+reachable balloon size. The convergence loop wakes on config-change
+interrupts with a 1 s tick, and shutdown deflates best-effort before
+resetting the device.
 
 ## virtio-blk usage
 
