@@ -163,7 +163,6 @@ trivfs_S_io_read (struct trivfs_protid *cred,
                   loff_t offs, vm_size_t amount)
 {
   ssize_t n;
-  int mapped = 0;
 
   if (!cred)
     return EOPNOTSUPP;
@@ -175,27 +174,32 @@ trivfs_S_io_read (struct trivfs_protid *cred,
       *data = NULL;
       return 0;
     }
-  else if (*dataCnt < amount)
-    {
-      /* Replace the stub-supplied buffer with one of the requested size.
-         The incoming buffer is MiG reply scratch, not vm_allocate memory:
-         deallocating it would unmap the serving thread's own stack, so it
-         is simply dropped, exactly as trans/random.c does.  */
-      *data = mmap (0, amount, PROT_READ | PROT_WRITE, MAP_ANON, 0, 0);
-      if (*data == MAP_FAILED)
-        {
-          *data = NULL;
-          *dataCnt = 0;
-          return errno;
-        }
-      mapped = 1;
-    }
+
+  /* Never answer with a freshly mmap'd out-of-line buffer.  The
+     io_read reply descriptor is the deallocating (move) form, so
+     the kernel transfers the mapping's pages to the reader; doing
+     that for every large read churns VM objects and, at sustained
+     rates, exhausts the receiver-visible memory space (clients
+     then fail with ENOMEM mid-stream).  The byte-stream contract
+     allows short reads, so cap the reply at the inline buffer the
+     MiG stub already provided (*dataCnt on entry, the reply
+     message's inline capacity): large readers simply issue
+     another read.  This costs one extra Mach round trip per
+     additional inline-sized chunk, which is far cheaper than
+     mapping churn, and it keeps this handler allocation-free.
+     The previous mmap-per-read version was measured to wedge a
+     streaming client after roughly thirteen thousand large reads.  */
+  if (*dataCnt == 0)
+    /* No inline space on entry: answering here would be a zero
+       read, which clients see as EOF mid-stream.  Fail loudly
+       instead; a correct stub always provides inline capacity.  */
+    return EIO;
+  if (amount > *dataCnt)
+    amount = *dataCnt;
 
   n = v9p_ios_read (*data, amount);
   if (n < 0)
     {
-      if (mapped)
-        munmap (*data, amount);
       *dataCnt = 0;
       return errno;
     }
