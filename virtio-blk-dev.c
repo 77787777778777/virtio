@@ -120,16 +120,7 @@ vblk_dev_attach (struct vblk_dev *d, const char *override,
 error_t
 vblk_dev_start (struct vblk_dev *d)
 {
-  error_t err = vblk_dev_start_up (d);
-
-  if (err)
-    /* Never leave the device configured: a bring-up failure after
-       DRIVER_OK would otherwise leave the queue armed with this (dying)
-       task's DMA memory posted, so the device could keep writing into
-       pages the kernel reclaims at exit.  The status-register reset is
-       the legacy quiescence mechanism; it disarms the queue first.  */
-    virtio_pci_reset (&d->pci);
-  return err;
+  return virtio_pci_wrap_init (&d->pci, vblk_dev_start_up (d));
 }
 
 error_t

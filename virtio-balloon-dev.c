@@ -200,16 +200,8 @@ vballoon_dev_bring_up (struct vballoon *b, const char *override)
 error_t
 vballoon_dev_init (struct vballoon *b, const char *override)
 {
-  error_t err = vballoon_dev_bring_up (b, override);
-
-  if (err && err != EBUSY)
-    /* Same rule as blk/net: a failed bring-up must not leave the device
-       configured; the reset disarms the queues before the PFN arrays
-       (driver DMA memory) go away with the dying task.  EBUSY is the
-       claim refusal: the device belongs to a live owner and must be
-       left completely untouched, reset included.  */
-    virtio_pci_reset (&b->pci);
-  return err;
+  return virtio_pci_wrap_init (&b->pci,
+                               vballoon_dev_bring_up (b, override));
 }
 
 uint32_t

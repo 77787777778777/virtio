@@ -1775,14 +1775,7 @@ vser_dev_bring_up (struct vser *s, const char *override)
 error_t
 vser_dev_init (struct vser *s, const char *override)
 {
-  error_t err = vser_dev_bring_up (s, override);
-
-  if (err)
-    /* Failed bring-up must not leave the device configured (input
-       rule): reset disarms every queue before the dying task's DMA
-       goes away with it. */
-    virtio_pci_reset (&s->pci);
-  return err;
+  return virtio_pci_wrap_init (&s->pci, vser_dev_bring_up (s, override));
 }
 
 error_t

@@ -2084,9 +2084,7 @@ error_t
 vvsock_dev_init_ex (struct vvsock *d, const char *override,
                     const char *const *exclude, int nexclude)
 {
-  error_t err = vvsock_dev_bring_up (d, override, exclude, nexclude);
-
-  if (err)
-    virtio_pci_reset (&d->pci);
-  return err;
+  return virtio_pci_wrap_init (&d->pci,
+                               vvsock_dev_bring_up (d, override, exclude,
+                                                      nexclude));
 }

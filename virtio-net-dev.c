@@ -145,17 +145,7 @@ vnet_dev_bring_up (struct vnet_dev *d, const char *override)
 error_t
 vnet_dev_init (struct vnet_dev *d, const char *override)
 {
-  error_t err = vnet_dev_bring_up (d, override);
-
-  if (err)
-    /* Never leave the device configured: a bring-up failure after
-       DRIVER_OK would otherwise leave the queues armed and RX buffers
-       posted against this (dying) task's DMA memory, so the device
-       could keep writing into pages the kernel reclaims at exit.  The
-       status-register reset is the legacy quiescence mechanism: it
-       disarms the queues and stills the device before the buffers go.  */
-    virtio_pci_reset (&d->pci);
-  return err;
+  return virtio_pci_wrap_init (&d->pci, vnet_dev_bring_up (d, override));
 }
 
 /* Config-change interrupts: the negotiated config fields the device may

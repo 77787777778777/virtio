@@ -667,14 +667,9 @@ error_t
 vgpu_dev_init_ex (struct vgpu *g, const char *override,
                   const char *const *exclude, int nexclude)
 {
-  error_t err = vgpu_dev_bring_up (g, override, exclude, nexclude);
-
-  if (err)
-    /* A failed bring-up must not leave the device configured; the
-       reset disarms the queues before the DMA buffers go away with
-       the dying task (same rule as blk/net/balloon). */
-    virtio_pci_reset (&g->pci);
-  return err;
+  return virtio_pci_wrap_init (&g->pci,
+                               vgpu_dev_bring_up (g, override, exclude,
+                                                    nexclude));
 }
 
 void

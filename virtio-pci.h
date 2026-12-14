@@ -190,6 +190,14 @@ uint32_t virtio_pci_read_guest_features (struct virtio_pci_dev *);
    and before reset, so a refusal leaves the owned device untouched. */
 error_t virtio_pci_claim_check (struct virtio_pci_dev *v, int force);
 
+/* Bring-up failure tail shared by every driver's init wrapper: reset
+   the device (disarming its queues before the dying task's DMA memory
+   goes away) on any bring-up error except EBUSY, which is the claim
+   refusal -- the device belongs to a live owner and must be left
+   completely untouched, reset included.  Returns ERR unchanged so
+   wrappers stay one-liners.  */
+error_t virtio_pci_wrap_init (struct virtio_pci_dev *v, error_t err);
+
 /* Fetch the privileged host port, deallocating the device-master right
    the Hurd helper also returns (callers here never need it).  Returns
    EIO on failure.  Shared by virtio_dma_alloc and the balloon pool's

@@ -713,14 +713,9 @@ error_t
 vinput_dev_init_ex (struct vinput *g, const char *override,
                     const char *const *exclude, int nexclude)
 {
-  error_t err = vinput_dev_bring_up (g, override, exclude, nexclude);
-
-  if (err)
-    /* A failed bring-up must not leave the device configured; the
-       reset disarms the queues before the DMA buffers go away with
-       the dying task (same rule as gpu/blk/net). */
-    virtio_pci_reset (&g->pci);
-  return err;
+  return virtio_pci_wrap_init (&g->pci,
+                               vinput_dev_bring_up (g, override, exclude,
+                                                      nexclude));
 }
 
 void

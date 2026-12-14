@@ -423,6 +423,18 @@ virtio_pci_claim_check (struct virtio_pci_dev *v, int force)
 }
 
 error_t
+virtio_pci_wrap_init (struct virtio_pci_dev *v, error_t err)
+{
+  /* Reset on any failure except the claim refusal: an owned device
+     must not be reset out from under its driver, and a failed
+     bring-up of our own device must not leave its queues armed
+     against this task's DMA memory.  */
+  if (err && err != EBUSY)
+    virtio_pci_reset (v);
+  return err;
+}
+
+error_t
 virtio_privileged_host (mach_port_t *host_out)
 {
   mach_port_t master_host, device_master;
