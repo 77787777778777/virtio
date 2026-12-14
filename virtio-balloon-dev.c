@@ -30,27 +30,8 @@ put_pfns (uint32_t *dst, const uint32_t *pfns, uint32_t count)
 error_t
 vballoon_dev_claim_check (struct vballoon *b)
 {
-  uint8_t status = virtio_pci_read_status (&b->pci);
-
-  if (status == 0)
-    return 0;
-  if (!vballoon_force_takeover)
-    {
-      fprintf (stderr, "virtio-balloon: %04x:%02x:%02x.%x is already in "
-               "use (device status 0x%x); only one driver may own a "
-               "virtio device\n  (a driver that died leaves the device "
-               "in this state; take it over with --force)\n",
-               b->pci.dev->domain, b->pci.dev->bus, b->pci.dev->dev,
-               b->pci.dev->func, status);
-      return EBUSY;
-    }
-  fprintf (stderr, "virtio-balloon: taking over %04x:%02x:%02x.%x "
-           "(device status 0x%x)\n",
-           b->pci.dev->domain, b->pci.dev->bus, b->pci.dev->dev,
-           b->pci.dev->func, status);
-  return 0;
+  return virtio_pci_claim_check (&b->pci, vballoon_force_takeover);
 }
-
 
 /* Reset/feature handshake: ACK+DRIVER, negotiate MUST_TELL_HOST,
    verify VERSION_1 in modern mode, set FEATURES_OK, ack stale

@@ -8,6 +8,7 @@
    ioperm, the way rtc/main.c and console-client do it.  */
 
 #include <errno.h>
+#include <mach.h>
 #include <pciaccess.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -394,6 +395,45 @@ void
 virtio_pci_quiesce (struct virtio_pci_dev *v)
 {
   virtio_pci_reset_device (v);
+}
+
+error_t
+virtio_pci_claim_check (struct virtio_pci_dev *v, int force)
+{
+  uint8_t status = virtio_pci_status_rd (v);
+  const char *name = v->name ? v->name : "virtio-pci";
+
+  if (status == 0)
+    return 0;
+  if (!force)
+    {
+      fprintf (stderr, "%s: %04x:%02x:%02x.%x is already in use "
+               "(device status 0x%x); only one driver may own a virtio "
+               "device\n  (a driver that died leaves the device in this "
+               "state; take it over with --force)\n",
+               name, v->dev->domain, v->dev->bus, v->dev->dev,
+               v->dev->func, status);
+      return EBUSY;
+    }
+  fprintf (stderr, "%s: taking over %04x:%02x:%02x.%x "
+           "(device status 0x%x)\n",
+           name, v->dev->domain, v->dev->bus, v->dev->dev,
+           v->dev->func, status);
+  return 0;
+}
+
+error_t
+virtio_privileged_host (mach_port_t *host_out)
+{
+  mach_port_t master_host, device_master;
+  kern_return_t kr;
+
+  kr = get_privileged_ports (&master_host, &device_master);
+  if (kr != KERN_SUCCESS)
+    return EIO;
+  mach_port_deallocate (mach_task_self (), device_master);
+  *host_out = master_host;
+  return 0;
 }
 
 uint32_t

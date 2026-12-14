@@ -43,15 +43,15 @@ error_t
 virtio_dma_alloc (struct virtio_pci_dev *v, size_t size, void **vaddr,
                   uint64_t *paddr)
 {
-  mach_port_t master_host, device_master;
+  mach_port_t master_host;
   vm_address_t addr;
   rpc_phys_addr_t phys;
   kern_return_t kr;
+  error_t err;
 
-  kr = get_privileged_ports (&master_host, &device_master);
-  if (kr != KERN_SUCCESS)
-    return EIO;
-  mach_port_deallocate (mach_task_self (), device_master);
+  err = virtio_privileged_host (&master_host);
+  if (err)
+    return err;
 
   /* pmin must be 0; palign 0 selects PAGE_SIZE; pmax 4 GiB selects the
      DMA32 pool, so the returned physical address is the machine address

@@ -1489,25 +1489,7 @@ vser_dev_port_info (struct vser *s, uint32_t port_id,
 error_t
 vser_dev_claim_check (struct vser *s)
 {
-  uint8_t status = virtio_pci_read_status (&s->pci);
-
-  if (status == 0)
-    return 0;
-  if (!vser_force_takeover)
-    {
-      fprintf (stderr, "virtio-serial: %04x:%02x:%02x.%x is already in "
-               "use (device status 0x%x); only one driver may own a "
-               "virtio device\n  (a driver that died leaves the device "
-               "in this state; take it over with --force)\n",
-               s->pci.dev->domain, s->pci.dev->bus, s->pci.dev->dev,
-               s->pci.dev->func, status);
-      return EBUSY;
-    }
-  fprintf (stderr, "virtio-serial: taking over %04x:%02x:%02x.%x "
-           "(device status 0x%x)\n",
-           s->pci.dev->domain, s->pci.dev->bus, s->pci.dev->dev,
-           s->pci.dev->func, status);
-  return 0;
+  return virtio_pci_claim_check (&s->pci, vser_force_takeover);
 }
 
 static void

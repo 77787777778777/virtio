@@ -654,25 +654,7 @@ vgpu_dev_bring_up (struct vgpu *g, const char *override,
 error_t
 vgpu_dev_claim_check (struct vgpu *g)
 {
-  uint8_t status = virtio_pci_read_status (&g->pci);
-
-  if (status == 0)
-    return 0;
-  if (!vgpu_force_takeover)
-    {
-      fprintf (stderr, "virtio-gpu: %04x:%02x:%02x.%x is already in use "
-               "(device status 0x%x); only one driver may own a virtio "
-               "device\n  (a driver that died leaves the device in this "
-               "state; take it over with --force)\n",
-               g->pci.dev->domain, g->pci.dev->bus, g->pci.dev->dev,
-               g->pci.dev->func, status);
-      return EBUSY;
-    }
-  fprintf (stderr, "virtio-gpu: taking over %04x:%02x:%02x.%x "
-           "(device status 0x%x)\n",
-           g->pci.dev->domain, g->pci.dev->bus, g->pci.dev->dev,
-           g->pci.dev->func, status);
-  return 0;
+  return virtio_pci_claim_check (&g->pci, vgpu_force_takeover);
 }
 
 error_t

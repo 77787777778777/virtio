@@ -113,7 +113,7 @@ vballoon_chunk_fill_contiguous (struct vballoon_chunk *c, uint64_t paddr)
 static error_t
 vballoon_chunk_alloc_scattered (struct vballoon_chunk *c)
 {
-  mach_port_t master_host, device_master;
+  mach_port_t master_host;
   vm_address_t addr = 0;
   vm_address_t phys_addr = 0;
   rpc_phys_addr_t *phys = NULL;
@@ -122,10 +122,9 @@ vballoon_chunk_alloc_scattered (struct vballoon_chunk *c)
   uint32_t i;
   error_t err;
 
-  kr = get_privileged_ports (&master_host, &device_master);
-  if (kr != KERN_SUCCESS)
-    return EIO;
-  mach_port_deallocate (mach_task_self (), device_master);
+  err = virtio_privileged_host (&master_host);
+  if (err)
+    return err;
 
   kr = vm_allocate (mach_task_self (), &addr, VBALLOON_CHUNK_BYTES, TRUE);
   if (kr != KERN_SUCCESS)
@@ -263,20 +262,18 @@ vballoon_chunk_release (struct vballoon_chunk *c)
 {
   if (c->kind == VBALLOON_CHUNK_SCATTERED)
     {
-      mach_port_t master_host, device_master;
-      kern_return_t kr =
-        get_privileged_ports (&master_host, &device_master);
-      if (kr == KERN_SUCCESS)
+      mach_port_t master_host;
+      error_t uerr = virtio_privileged_host (&master_host);
+      if (!uerr)
         {
           vm_wire (master_host, mach_task_self (), c->vaddr,
                    VBALLOON_CHUNK_BYTES, VM_PROT_NONE);
           mach_port_deallocate (mach_task_self (), master_host);
-          mach_port_deallocate (mach_task_self (), device_master);
         }
       else
         fprintf (stderr, "virtio-balloon: cannot unwire scattered chunk "
                  "at %#lx (%d); deallocating anyway\n",
-                 (unsigned long) c->vaddr, kr);
+                 (unsigned long) c->vaddr, uerr);
     }
   vm_deallocate (mach_task_self (), c->vaddr, VBALLOON_CHUNK_BYTES);
   free (c->pfns);

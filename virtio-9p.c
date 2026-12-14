@@ -480,7 +480,6 @@ v9p_check_claimable (void)
 {
   char tag[V9P_MAX_TAG_LEN + 1];
   char slot[64];
-  uint8_t status;
 
   v9p_slot_name (&v9p_pci, slot, sizeof slot);
 
@@ -500,21 +499,9 @@ v9p_check_claimable (void)
       return ENODEV;
     }
 
-  status = virtio_pci_read_status (&v9p_pci);
-  if (status != 0)
-    {
-      if (!opt_force)
-        {
-          fprintf (stderr, "virtio-9p: %s is already in use (device status "
-                   "0x%x); only one driver may own a virtio device\n"
-                   "  (a driver that died leaves the device in this state; "
-                   "take it over with --force)\n", slot, status);
-          return EBUSY;
-        }
-      fprintf (stderr, "virtio-9p: taking %s over from the driver that "
-               "owns it (device status 0x%x)\n", slot, status);
-    }
-  return 0;
+  /* Ownership itself is the shared single-owner claim (status read,
+     EBUSY unless --force); the tag checks above stay 9p-specific.  */
+  return virtio_pci_claim_check (&v9p_pci, opt_force);
 }
 
 error_t

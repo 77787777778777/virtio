@@ -184,6 +184,18 @@ error_t virtio_pci_driver_ok (struct virtio_pci_dev *);
 void virtio_pci_quiesce (struct virtio_pci_dev *);
 uint32_t virtio_pci_read_guest_features (struct virtio_pci_dev *);
 
+/* Single-owner claim: read the device status and refuse (EBUSY) when
+   non-zero unless FORCE is set.  NAME is the driver log prefix (usually
+   v->name, which every driver sets before probing).  Called after probe
+   and before reset, so a refusal leaves the owned device untouched. */
+error_t virtio_pci_claim_check (struct virtio_pci_dev *v, int force);
+
+/* Fetch the privileged host port, deallocating the device-master right
+   the Hurd helper also returns (callers here never need it).  Returns
+   EIO on failure.  Shared by virtio_dma_alloc and the balloon pool's
+   vm_wire/vm_pages_phys paths, which need the same privilege.  */
+error_t virtio_privileged_host (mach_port_t *host_out);
+
 /* Base offset of the device config region in BAR0 for the current MSI-X
    state; all direct config-space access must start here, never at a
    hard-coded 0x14.  */
