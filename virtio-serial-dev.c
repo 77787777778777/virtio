@@ -821,9 +821,9 @@ vser_consumer_pass (struct vser *s)
 static int
 vser_queue_progress (struct virtio_queue *q)
 {
-  uint16_t token = virtio_queue_enable_used_cb_prepare (q);
+  uint16_t token;
 
-  if (virtio_queue_poll_used (q, token))
+  if (virtio_queue_arm_and_poll (q, &token))
     return 1;
   return virtio_queue_wait_progress_ms (q, token, VSER_QUEUE_WAIT_MS) == 0;
 }
@@ -1120,7 +1120,7 @@ vser_dev_port_read (struct vser *s, uint32_t port_id, void *buf,
         if (have_deadline && slice.tv_sec * 1000000000LL + slice.tv_nsec
             > deadline.tv_sec * 1000000000LL + deadline.tv_nsec)
           slice = deadline;
-        pthread_cond_timedwait (&p->rx_cv, &p->rx_lock, &slice);
+        virtio_cond_wait_deadline (&p->rx_cv, &p->rx_lock, &slice);
       }
     }
 }
@@ -1237,7 +1237,7 @@ vser_dev_port_write (struct vser *s, uint32_t port_id, const void *data,
               err = EIO;
               break;
             }
-          pthread_cond_timedwait (&p->out_cv, &p->out_lock, &slice);
+          virtio_cond_wait_deadline (&p->out_cv, &p->out_lock, &slice);
           continue;
         }
       p->out_state[slot] = VSER_OUT_RESERVED;
@@ -1318,7 +1318,7 @@ vser_dev_port_write (struct vser *s, uint32_t port_id, const void *data,
               slice.tv_sec += 1;
               slice.tv_nsec -= 1000000000L;
             }
-          pthread_cond_timedwait (&p->out_cv, &p->out_lock, &slice);
+          virtio_cond_wait_deadline (&p->out_cv, &p->out_lock, &slice);
           if (__atomic_load_n (&s->stop, __ATOMIC_SEQ_CST))
             {
               /* Stopping with a chunk in flight: the device is

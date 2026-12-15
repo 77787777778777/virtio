@@ -206,6 +206,24 @@ uint16_t virtio_queue_enable_used_cb_prepare (struct virtio_queue *);
    enable_used_cb_prepare and before sleeping to close the arm race.  */
 int virtio_queue_poll_used (const struct virtio_queue *, uint16_t token);
 
+/* The one sanctioned arm-then-poll sequence: arm TOKEN at the consumed
+   position and report whether the device already published past it.
+   Every consumer that drains then sleeps must go through this pair in
+   this order; hand-rolling prepare+poll is how the lost-wakeup races
+   in this file's history arose (publish after the poll, or a poll
+   against a token taken before the drain).  Returns the poll result
+   and stores the token for the matching wait_progress call. */
+int virtio_queue_arm_and_poll (struct virtio_queue *,
+                               uint16_t *token_out);
+
+/* Timedwait that treats EINTR as spurious and keeps waiting on the
+   same absolute deadline.  Returns 0 on a broadcast wakeup,
+   ETIMEDOUT on deadline expiry, other errors unchanged.  Every
+   deadline-bounded sleep in the drivers goes through here so the
+   EINTR discipline lives in one place instead of at each call site. */
+error_t virtio_cond_wait_deadline (pthread_cond_t *, pthread_mutex_t *,
+                                   const struct timespec *);
+
 /* Sleep until the used index differs from TOKEN or the timeout elapses.
    Unlike virtio_queue_wait_used nothing is consumed, no chain is
    recycled and last_used is untouched; the caller drains with

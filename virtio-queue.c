@@ -354,19 +354,16 @@ virtio_queue_wait_used (struct virtio_queue *q, int timeout_sec,
      the ring, which simply loop back to waiting.  */
   while ((err = virtio_queue_pop_used_locked (q, elem)) == EAGAIN)
     {
-      int werr = pthread_cond_timedwait (&q->cv, &q->lock, &deadline);
+      int werr = virtio_cond_wait_deadline (&q->cv, &q->lock, &deadline);
 
-      /* EINTR is not a timeout: loop back to the predicate; the
-         absolute deadline still bounds the total wait. */
-      if (werr == EINTR)
-        continue;
       if (werr != 0)
         {
           pthread_mutex_unlock (&q->lock);
           /* No log here: a timeout is a normal poll outcome for some
              callers (the net RX loop wakes every second), and the
-             waiters that treat it as an error log it themselves.  */
-          return ETIMEDOUT;
+             waiters that treat it as an error log it themselves.
+             A non-timeout wait error propagates as itself. */
+          return werr;
         }
     }
   pthread_mutex_unlock (&q->lock);
@@ -477,6 +474,33 @@ virtio_queue_poll_used (const struct virtio_queue *q, uint16_t token)
   return virtio_idx_acquire (q->used_idx) != token;
 }
 
+int
+virtio_queue_arm_and_poll (struct virtio_queue *q, uint16_t *token_out)
+{
+  uint16_t token = virtio_queue_enable_used_cb_prepare (q);
+
+  *token_out = token;
+  return virtio_queue_poll_used (q, token);
+}
+
+error_t
+virtio_cond_wait_deadline (pthread_cond_t *cv, pthread_mutex_t *lock,
+                           const struct timespec *deadline)
+{
+  for (;;)
+    {
+      int werr = pthread_cond_timedwait (cv, lock, deadline);
+
+      if (werr == EINTR)
+        continue;
+      if (werr == ETIMEDOUT)
+        return ETIMEDOUT;
+      if (werr)
+        return werr;
+      return 0;
+    }
+}
+
 error_t
 virtio_queue_wait_progress (struct virtio_queue *q, uint16_t token,
                             int timeout_sec)
@@ -494,11 +518,7 @@ virtio_queue_wait_progress (struct virtio_queue *q, uint16_t token,
      waiting.  */
   while (virtio_idx_acquire (q->used_idx) == token)
     {
-      werr = pthread_cond_timedwait (&q->cv, &q->lock, &deadline);
-      /* EINTR is not a timeout: loop back to the predicate; the
-         absolute deadline still bounds the total wait. */
-      if (werr == EINTR)
-        continue;
+      werr = virtio_cond_wait_deadline (&q->cv, &q->lock, &deadline);
       if (werr != 0)
         {
           pthread_mutex_unlock (&q->lock);
@@ -532,11 +552,7 @@ virtio_queue_wait_progress_ms (struct virtio_queue *q, uint16_t token,
      used index is the condition, wakeups without progress loop. */
   while (virtio_idx_acquire (q->used_idx) == token)
     {
-      werr = pthread_cond_timedwait (&q->cv, &q->lock, &deadline);
-      /* EINTR is not a timeout: loop back to the predicate; the
-         absolute deadline still bounds the total wait. */
-      if (werr == EINTR)
-        continue;
+      werr = virtio_cond_wait_deadline (&q->cv, &q->lock, &deadline);
       if (werr != 0)
         {
           pthread_mutex_unlock (&q->lock);
@@ -808,7 +824,7 @@ virtio_irq_wait_config (struct virtio_irq *irq, int timeout_sec,
   pthread_mutex_lock (&irq->lock);
   while (irq->config_seq == *seq)
     {
-      werr = pthread_cond_timedwait (&irq->cv, &irq->lock, &deadline);
+      werr = virtio_cond_wait_deadline (&irq->cv, &irq->lock, &deadline);
       if (werr != 0)
         {
           pthread_mutex_unlock (&irq->lock);

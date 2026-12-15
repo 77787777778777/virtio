@@ -134,10 +134,10 @@ vblk_req_alloc_slot (struct vblk_dev *d, uint16_t *slot_idx)
             return ETIMEDOUT;
           }
       }
-      /* Return value ignored by design: every wakeup (broadcast,
-         spurious, EINTR) loops back to the stopping check and the
-         deadline check above, both of which bound this wait. */
-      pthread_cond_timedwait (&d->reqs.cv, &d->reqs.lock, &deadline);
+      /* Return value ignored by design: every wakeup loops back
+         to the stopping check and the deadline check above, both
+         of which bound this wait. */
+      virtio_cond_wait_deadline (&d->reqs.cv, &d->reqs.lock, &deadline);
       pthread_mutex_unlock (&d->reqs.lock);
     }
 }
@@ -354,8 +354,8 @@ vblk_req_wait_drain (struct vblk_dev *d, uint64_t target)
   pthread_mutex_lock (&d->flush_lock);
   while (d->done_gen < target)
     {
-      werr = pthread_cond_timedwait (&d->flush_cv, &d->flush_lock,
-                                     &deadline);
+      werr = virtio_cond_wait_deadline (&d->flush_cv, &d->flush_lock,
+                                        &deadline);
       if (werr != 0)
         {
           pthread_mutex_unlock (&d->flush_lock);
@@ -433,8 +433,8 @@ vblk_req_one (struct vblk_dev *d, uint32_t type, uint64_t sector,
             __atomic_fetch_sub (&d->inflight, 1, __ATOMIC_SEQ_CST);
             return EIO;
           }
-        werr = pthread_cond_timedwait (&d->flush_cv, &d->flush_lock,
-                                       &deadline);
+        werr = virtio_cond_wait_deadline (&d->flush_cv, &d->flush_lock,
+                                          &deadline);
         if (werr != 0)
           break;
       }

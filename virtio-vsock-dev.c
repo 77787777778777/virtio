@@ -436,7 +436,7 @@ vvsock_send_control_locked (struct vvsock *d, struct vvsock_conn *c,
         }
       pthread_mutex_lock (&d->tx_lock);
       pthread_mutex_unlock (&d->lock);
-      pthread_cond_timedwait (&d->tx_cv, &d->tx_lock, &slice);
+      virtio_cond_wait_deadline (&d->tx_cv, &d->tx_lock, &slice);
       pthread_mutex_unlock (&d->tx_lock);
       pthread_mutex_lock (&d->lock);
       slot = vvsock_tx_reserve (d);
@@ -882,8 +882,7 @@ vvsock_rx_consumer_main (void *arg)
           uint16_t token;
           int drained;
 
-          token = virtio_queue_enable_used_cb_prepare (queue);
-          if (!virtio_queue_poll_used (queue, token))
+          if (!virtio_queue_arm_and_poll (queue, &token))
             {
               err = virtio_queue_wait_progress_ms (queue, token, 5);
               if (err == ETIMEDOUT)
@@ -996,8 +995,7 @@ vvsock_tx_consumer_main (void *arg)
       uint16_t token;
       int drained;
 
-      token = virtio_queue_enable_used_cb_prepare (&d->txq);
-      if (!virtio_queue_poll_used (&d->txq, token))
+      if (!virtio_queue_arm_and_poll (&d->txq, &token))
         {
           err = virtio_queue_wait_progress_ms (&d->txq, token, 5);
           if (err == ETIMEDOUT)
@@ -1239,7 +1237,7 @@ vvsock_connect (struct vvsock *d, uint64_t dst_cid, uint32_t dst_port,
         break;
       pthread_mutex_lock (&d->tx_lock);
       pthread_mutex_unlock (&d->lock);
-      pthread_cond_timedwait (&d->tx_cv, &d->tx_lock, &dl);
+      virtio_cond_wait_deadline (&d->tx_cv, &d->tx_lock, &dl);
       pthread_mutex_unlock (&d->tx_lock);
       pthread_mutex_lock (&d->lock);
       if (__atomic_load_n (&d->stop, __ATOMIC_SEQ_CST))
@@ -1263,7 +1261,7 @@ vvsock_connect (struct vvsock *d, uint64_t dst_cid, uint32_t dst_port,
           vvsock_conn_terminate_locked (d, c, ETIMEDOUT);
           break;
         }
-      pthread_cond_timedwait (&c->cv, &d->lock, &dl);
+      virtio_cond_wait_deadline (&c->cv, &d->lock, &dl);
       if (__atomic_load_n (&d->stop, __ATOMIC_SEQ_CST))
         {
           vvsock_conn_terminate_locked (d, c, ECONNRESET);
@@ -1414,7 +1412,7 @@ vvsock_accept (struct vvsock *d, struct vvsock_listener *lst,
           return ETIMEDOUT;
         }
       if (dlp)
-        pthread_cond_timedwait (&lst->cv, &d->lock, dlp);
+        virtio_cond_wait_deadline (&lst->cv, &d->lock, dlp);
       else
         pthread_cond_wait (&lst->cv, &d->lock);
     }
@@ -1481,7 +1479,7 @@ vvsock_send (struct vvsock *d, struct vvsock_conn *c,
           pthread_mutex_lock (&d->tx_lock);
           pthread_mutex_unlock (&d->lock);
           if (dlp)
-            pthread_cond_timedwait (&d->tx_cv, &d->tx_lock, dlp);
+            virtio_cond_wait_deadline (&d->tx_cv, &d->tx_lock, dlp);
           else
             pthread_cond_wait (&d->tx_cv, &d->tx_lock);
           pthread_mutex_unlock (&d->tx_lock);
@@ -1509,7 +1507,7 @@ vvsock_send (struct vvsock *d, struct vvsock_conn *c,
               break;
             }
           if (dlp)
-            pthread_cond_timedwait (&c->cv, &d->lock, dlp);
+            virtio_cond_wait_deadline (&c->cv, &d->lock, dlp);
           else
             pthread_cond_wait (&c->cv, &d->lock);
           /* cond wait kept d->lock discipline (no ABA window: the
@@ -1631,7 +1629,7 @@ vvsock_recv (struct vvsock *d, struct vvsock_conn *c,
         }
       if (dlp)
         {
-          pthread_cond_timedwait (&c->cv, &d->lock, dlp);
+          virtio_cond_wait_deadline (&c->cv, &d->lock, dlp);
           if (!c->rx_head && !c->done && vvsock_deadline_passed (dlp))
             {
               err = ETIMEDOUT;
@@ -1789,7 +1787,7 @@ vvsock_conn_close (struct vvsock *d, struct vvsock_conn *c, int linger_sec)
               break;
             }
           if (timed)
-            pthread_cond_timedwait (&c->cv, &d->lock, &dl);
+            virtio_cond_wait_deadline (&c->cv, &d->lock, &dl);
           else
             pthread_cond_wait (&c->cv, &d->lock);
         }

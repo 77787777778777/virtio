@@ -441,30 +441,16 @@ virtio_pool_wait_armed (struct virtio_slot_pool *p, struct virtio_queue *q,
          seen by the recheck or its p->cv broadcast lands after the
          wait begins.  Lock order stays p->lock then q->lock
          everywhere; nothing takes p->lock inside q->lock. */
-      token = virtio_queue_enable_used_cb_prepare (q);
-      pthread_mutex_lock (&q->lock);
-      if (virtio_queue_poll_used (q, token))
-        {
-          pthread_mutex_unlock (&q->lock);
-          continue;
-        }
-      pthread_mutex_unlock (&q->lock);
+      if (virtio_queue_arm_and_poll (q, &token))
+        continue;
       pthread_mutex_lock (&p->lock);
       if (p->slot_done[slot] || p->pool_error_seq != observed_seq)
         {
           pthread_mutex_unlock (&p->lock);
           continue;
         }
-      werr = pthread_cond_timedwait (&p->cv, &p->lock, &deadline);
+      werr = virtio_cond_wait_deadline (&p->cv, &p->lock, &deadline);
       pthread_mutex_unlock (&p->lock);
-      /* EINTR is not a timeout: signals and spurious wakeups must
-         not fail a request whose deadline has not passed.  Loop
-         back to reap/collect; the absolute deadline still bounds
-         the total wait, and a wait error other than ETIMEDOUT
-         falls through to the final reap below only once the
-         deadline is actually reached. */
-      if (werr == EINTR)
-        continue;
       if (werr != 0)
         {
           /* The sleep ended on the deadline (or a wait error); one

@@ -220,8 +220,7 @@ vinput_consumer_main (void *arg)
          used index passes the published threshold, and the
          threshold must follow consumption (queue.h discipline:
          arm once at init and the device goes quiet forever). */
-      token = virtio_queue_enable_used_cb_prepare (&g->evtq);
-      if (!virtio_queue_poll_used (&g->evtq, token))
+      if (!virtio_queue_arm_and_poll (&g->evtq, &token))
         {
           err = virtio_queue_wait_progress (&g->evtq, token,
                                             VINPUT_POLL_SEC);

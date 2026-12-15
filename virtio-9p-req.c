@@ -272,9 +272,8 @@ drain_and_arm (void)
   do
     {
       collect_used ();
-      token = virtio_queue_enable_used_cb_prepare (&v9p_q);
     }
-  while (!pool_error && virtio_queue_poll_used (&v9p_q, token));
+  while (!pool_error && virtio_queue_arm_and_poll (&v9p_q, &token));
   return token;
 }
 

@@ -236,12 +236,9 @@ vnet_tx_submit (struct vnet_dev *d, const void *frame, size_t len,
           if (! err)
             break;
           {
-            int werr = pthread_cond_timedwait (&d->txpool.cv,
-                                               &d->txpool.lock, &deadline);
-            /* EINTR only means wake and recheck; the deadline
-               still bounds the loop. */
-            if (werr == EINTR)
-              continue;
+            int werr = virtio_cond_wait_deadline (&d->txpool.cv,
+                                                  &d->txpool.lock,
+                                                  &deadline);
             if (werr != 0)
               {
                 pthread_mutex_unlock (&d->txpool.lock);

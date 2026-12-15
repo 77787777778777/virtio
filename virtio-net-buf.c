@@ -422,8 +422,7 @@ vnet_buf_rx_poll_once (struct vnet_dev *d)
      recovery path (rare) kicked per post itself.  */
   if (drained)
     virtio_queue_notify (&d->rxq);
-  token = virtio_queue_enable_used_cb_prepare (&d->rxq);
-  if (virtio_queue_poll_used (&d->rxq, token))
+  if (virtio_queue_arm_and_poll (&d->rxq, &token))
     {
       d->stats.rx_rearm_races++;
       return;
