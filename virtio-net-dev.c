@@ -235,13 +235,20 @@ vnet_tx_submit (struct vnet_dev *d, const void *frame, size_t len,
           err = virtio_pool_alloc_slot_locked (&d->txpool, slot_idx);
           if (! err)
             break;
-          if (pthread_cond_timedwait (&d->txpool.cv, &d->txpool.lock,
-                                      &deadline) != 0)
-            {
-              pthread_mutex_unlock (&d->txpool.lock);
-              fprintf (stderr, "virtio-net: no free TX slot\n");
-              return EAGAIN;
-            }
+          {
+            int werr = pthread_cond_timedwait (&d->txpool.cv,
+                                               &d->txpool.lock, &deadline);
+            /* EINTR only means wake and recheck; the deadline
+               still bounds the loop. */
+            if (werr == EINTR)
+              continue;
+            if (werr != 0)
+              {
+                pthread_mutex_unlock (&d->txpool.lock);
+                fprintf (stderr, "virtio-net: no free TX slot\n");
+                return EAGAIN;
+              }
+          }
         }
       pthread_mutex_unlock (&d->txpool.lock);
     }
@@ -358,10 +365,14 @@ vnet_dev_quiesce (struct vnet_dev *d)
   __atomic_store_n (&d->stopping, 1, __ATOMIC_SEQ_CST);
   /* Let TX waiters recheck their completion state; each still ends at
      its own one-second deadline, which the in-flight wait below always
-     outlasts.  */
+     outlasts.  Pool sleepers (slot alloc and armed completion) sleep
+     on txpool.cv, so wake that too. */
   pthread_mutex_lock (&d->txq.lock);
   pthread_cond_broadcast (&d->txq.cv);
   pthread_mutex_unlock (&d->txq.lock);
+  pthread_mutex_lock (&d->txpool.lock);
+  pthread_cond_broadcast (&d->txpool.cv);
+  pthread_mutex_unlock (&d->txpool.lock);
   /* Wait for in-flight TX requests to finish (or time out) before
      freeing DMA pools; synchronous-mode waiters only, since netdde-style
      async frames have none, and their DMA is covered by the device

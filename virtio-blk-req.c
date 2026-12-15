@@ -49,6 +49,14 @@ vblk_req_init (struct vblk_dev *d)
     err = virtio_pool_init (&d->reqs, &d->pci, "virtio-blk",
                             &vblk_verbose, max_slots, VBLK_SLOT_SIZE,
                             d->reqq.num);
+    if (!err)
+      /* Pool sleepers sleep on reqs.cv; the IRQ handler broadcasts
+         it via wake_cv under reqs.lock so an unreaped completion
+         still wakes them (see virtio_queue.wake_cv). */
+      {
+        d->reqq.wake_cv = &d->reqs.cv;
+        d->reqq.wake_lock = &d->reqs.lock;
+      }
   }
   if (err)
     {
@@ -126,6 +134,9 @@ vblk_req_alloc_slot (struct vblk_dev *d, uint16_t *slot_idx)
             return ETIMEDOUT;
           }
       }
+      /* Return value ignored by design: every wakeup (broadcast,
+         spurious, EINTR) loops back to the stopping check and the
+         deadline check above, both of which bound this wait. */
       pthread_cond_timedwait (&d->reqs.cv, &d->reqs.lock, &deadline);
       pthread_mutex_unlock (&d->reqs.lock);
     }

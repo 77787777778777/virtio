@@ -426,37 +426,45 @@ virtio_pool_wait_armed (struct virtio_slot_pool *p, struct virtio_queue *q,
          publishing the consumed position makes the next completion
          interrupt.  Without that arm the threshold in place was
          already passed and nothing under EVENT_IDX wakes this waiter.
-         The recheck runs under the queue lock, the one the IRQ handler
-         broadcasts under: a completion that lands between the arm and
-         the wait is either seen by the recheck or signals the condvar
-         once the wait has begun.  Without the recheck a wakeup that
-         arrives between the drain and the wait is lost to it.
+         The queue-side poll under q->lock closes the arm-to-sleep
+         window for completions the device has posted but nobody has
+         reaped yet.
 
-         The pool-side recheck below closes the second race (see its
-         comment).  */
+         The sleep itself is on p->cv under p->lock, not on q->cv:
+         a completion reaped by another thread is stored and
+         broadcast on p->cv, while its q->cv broadcast and the IRQ
+         handler's narrowed wakeup (used_idx against last_used,
+         already advanced by the reap) can both miss a waiter that
+         has not slept yet -- that lost wakeup slept out the full
+         timeout on a chain that had already completed.  With the
+         recheck under p->lock here, a store from here on either is
+         seen by the recheck or its p->cv broadcast lands after the
+         wait begins.  Lock order stays p->lock then q->lock
+         everywhere; nothing takes p->lock inside q->lock. */
       token = virtio_queue_enable_used_cb_prepare (q);
-      /* Pool-side recheck before the queue sleep, in lock order
-         p->lock only (never p->lock under q->lock: reapers take
-         p->lock then q->lock, and inverting it deadlocks).  A result
-         stored by another thread's reap between the drain above and
-         here is visible now; the reap's q->cv broadcast then covers
-         the window after this recheck, so neither the narrowed IRQ
-         wakeup nor the EVENT_IDX arm is needed to deliver it.  */
-      pthread_mutex_lock (&p->lock);
-      if (p->slot_done[slot] || p->pool_error_seq != observed_seq)
-        {
-          pthread_mutex_unlock (&p->lock);
-          continue;
-        }
-      pthread_mutex_unlock (&p->lock);
       pthread_mutex_lock (&q->lock);
       if (virtio_queue_poll_used (q, token))
         {
           pthread_mutex_unlock (&q->lock);
           continue;
         }
-      werr = pthread_cond_timedwait (&q->cv, &q->lock, &deadline);
       pthread_mutex_unlock (&q->lock);
+      pthread_mutex_lock (&p->lock);
+      if (p->slot_done[slot] || p->pool_error_seq != observed_seq)
+        {
+          pthread_mutex_unlock (&p->lock);
+          continue;
+        }
+      werr = pthread_cond_timedwait (&p->cv, &p->lock, &deadline);
+      pthread_mutex_unlock (&p->lock);
+      /* EINTR is not a timeout: signals and spurious wakeups must
+         not fail a request whose deadline has not passed.  Loop
+         back to reap/collect; the absolute deadline still bounds
+         the total wait, and a wait error other than ETIMEDOUT
+         falls through to the final reap below only once the
+         deadline is actually reached. */
+      if (werr == EINTR)
+        continue;
       if (werr != 0)
         {
           /* The sleep ended on the deadline (or a wait error); one

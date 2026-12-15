@@ -229,9 +229,17 @@ vblk_dev_quiesce (struct vblk_dev *d)
      the device reset in virtio_irq_uninstall then stills any chain a
      timeout left device-owned before the DMA goes.  */
   __atomic_store_n (&d->stopping, 1, __ATOMIC_SEQ_CST);
+  /* Wake both sleep classes: queue waiters on reqq.cv and pool
+     waiters (slot alloc and armed completion) on reqs.cv under
+     reqs.lock.  Broadcasts alone do not end an armed wait -- it
+     loops to its own deadline -- but they let alloc waiters see
+     stopping at once instead of sleeping out their bound. */
   pthread_mutex_lock (&d->reqq.lock);
   pthread_cond_broadcast (&d->reqq.cv);
   pthread_mutex_unlock (&d->reqq.lock);
+  pthread_mutex_lock (&d->reqs.lock);
+  pthread_cond_broadcast (&d->reqs.cv);
+  pthread_mutex_unlock (&d->reqs.lock);
 
   /* Drain, sealing the gate as soon as the count reaches zero: the
      seal CAS (inflight 0 -> -1) is the last gate action, attempted

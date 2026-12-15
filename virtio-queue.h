@@ -82,6 +82,21 @@ struct virtio_queue {
   int event_idx_enabled;
   pthread_mutex_t lock;
   pthread_cond_t cv;
+  /* Pool waiters sleep on their pool's condvar, not this queue's:
+     a completion reaped by another thread broadcasts the pool
+     condvar, and this queue's broadcast can miss a waiter that has
+     not slept yet once the reap advances last_used.  The IRQ
+     handler therefore broadcasts wake_cv as well, so a completion
+     nobody has reaped still wakes the pool sleeper, which reaps
+     and rechecks under its own lock.  The handler broadcasts under
+     wake_lock (the pool lock, paired with wake_cv at wiring): a
+     broadcast without it can land between the waiter's recheck
+     and its sleep and be lost.  Taking wake_lock standalone keeps
+     the order acyclic -- reaps already take wake_lock then this
+     queue's lock for the q->cv broadcast.  Set by the pool at
+     init; NULL disables. */
+  pthread_cond_t *wake_cv;
+  pthread_mutex_t *wake_lock;
   uint64_t region_phys;
   /* Modern transport only: cached queue_notify_off * multiplier, read once
      at setup (queue_select is still pointing at this queue then).  Legacy

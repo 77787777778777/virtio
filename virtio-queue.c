@@ -127,6 +127,8 @@ virtio_queue_setup (struct virtio_pci_dev *v, struct virtio_queue *q,
                                                 + 4
                                                 + (size_t) num * 8);
   q->event_idx_enabled = 0;
+  q->wake_cv = NULL;
+  q->wake_lock = NULL;
 
   pthread_mutex_init (&q->lock, NULL);
   pthread_cond_init (&q->cv, NULL);
@@ -354,6 +356,10 @@ virtio_queue_wait_used (struct virtio_queue *q, int timeout_sec,
     {
       int werr = pthread_cond_timedwait (&q->cv, &q->lock, &deadline);
 
+      /* EINTR is not a timeout: loop back to the predicate; the
+         absolute deadline still bounds the total wait. */
+      if (werr == EINTR)
+        continue;
       if (werr != 0)
         {
           pthread_mutex_unlock (&q->lock);
@@ -489,6 +495,10 @@ virtio_queue_wait_progress (struct virtio_queue *q, uint16_t token,
   while (virtio_idx_acquire (q->used_idx) == token)
     {
       werr = pthread_cond_timedwait (&q->cv, &q->lock, &deadline);
+      /* EINTR is not a timeout: loop back to the predicate; the
+         absolute deadline still bounds the total wait. */
+      if (werr == EINTR)
+        continue;
       if (werr != 0)
         {
           pthread_mutex_unlock (&q->lock);
@@ -523,6 +533,10 @@ virtio_queue_wait_progress_ms (struct virtio_queue *q, uint16_t token,
   while (virtio_idx_acquire (q->used_idx) == token)
     {
       werr = pthread_cond_timedwait (&q->cv, &q->lock, &deadline);
+      /* EINTR is not a timeout: loop back to the predicate; the
+         absolute deadline still bounds the total wait. */
+      if (werr == EINTR)
+        continue;
       if (werr != 0)
         {
           pthread_mutex_unlock (&q->lock);
@@ -576,6 +590,20 @@ virtio_irq_handler (void *ctx)
       if (signal)
         pthread_cond_broadcast (&q->cv);
       pthread_mutex_unlock (&q->lock);
+
+      /* Pool waiters sleep on the pool condvar (see wake_cv): wake
+         them too, so a completion nobody has reaped yet still
+         rouses a sleeper to reap it.  Broadcast under wake_lock,
+         taken standalone after q->lock is dropped: against the
+         waiter's recheck-under-wake_lock this cannot be lost, and
+         it keeps the lock order acyclic (reaps take wake_lock
+         then q->lock). */
+      if (signal && q->wake_cv && q->wake_lock)
+        {
+          pthread_mutex_lock (q->wake_lock);
+          pthread_cond_broadcast (q->wake_cv);
+          pthread_mutex_unlock (q->wake_lock);
+        }
     }
 
   if ((isr & VIRTIO_PCI_ISR_CONFIG) || (irq->msix && !(isr & VIRTIO_PCI_ISR_USED)))
