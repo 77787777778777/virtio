@@ -67,6 +67,17 @@ struct virtio_slot_pool
   uint32_t pool_error_seq;
   pthread_mutex_t lock;
   pthread_cond_t cv;
+  /* Collector thread state (virtio_pool_collect_start): the thread
+     drains the used ring into slot state and broadcasts cv under
+     lock, so armed waiters never depend on the IRQ handler reaching
+     them.  collect_stop is atomic: written by release, read by the
+     collector; collect_thread/collect_started are written by start
+     before the thread exists and by release after joining it. */
+  pthread_t collect_thread;
+  int collect_started;
+  int collect_stop;
+  void *collect_arg;        /* heap arg block owning the thread */
+  struct virtio_queue *collect_queue; /* woken at release to stop */
   const char *name;         /* driver name for diagnostics */
   const int *verbose;       /* driver's verbose flag */
 };
@@ -77,6 +88,18 @@ error_t virtio_pool_init (struct virtio_slot_pool *p,
                           uint16_t max_slots, size_t slot_size,
                           uint16_t queue_num);
 void virtio_pool_release (struct virtio_slot_pool *p);
+
+/* Start the collector thread for this pool/queue pair: it owns the
+   drain-arm-sleep loop (the same shape as virtio-9p's collector),
+   reaping completions into slot state and broadcasting cv under
+   lock, so armed waiters are woken by stores, never by hoping the
+   IRQ handler's narrowed wakeup reaches them.  Call after init,
+   before the queue is kicked.  virtio_pool_release stops and joins
+   the thread before freeing any table.  Waiters keep their
+   opportunistic reap: a completion landed before the collector's
+   next pass is still delivered by whichever waiter reaps first. */
+error_t virtio_pool_collect_start (struct virtio_slot_pool *p,
+                                   struct virtio_queue *q);
 
 /* Reserve a free slot: 0 with *SLOT set and the slot marked used, or
    EAGAIN when every slot is reserved, in flight, or holding an
@@ -144,11 +167,11 @@ void virtio_pool_disarm_wait (struct virtio_slot_pool *p, uint16_t slot);
    goes out as the used-event threshold and the used index is rechecked
    under the queue lock, so on a queue with EVENT_IDX the completion
    that ends the wait raises the interrupt that wakes it.  A
-   completion reaped by another thread also wakes this waiter: the
-   reap broadcasts q->cv after storing the result (the IRQ handler's
-   narrowed wakeup may never fire, since the reap advanced last_used),
-   and a pool-side recheck before the sleep covers a result stored in
-   the drain-to-sleep window.  */
+   completion reaped by another thread (the collector, or any
+   inline reaper) wakes this waiter by storing the result and
+   broadcasting the pool condvar under the pool lock, and a recheck
+   under that lock before sleeping covers a result stored in the
+   drain-to-sleep window.  */
 error_t virtio_pool_wait_armed (struct virtio_slot_pool *p,
                                 struct virtio_queue *q, uint16_t slot,
                                 int timeout_sec,

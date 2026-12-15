@@ -36,6 +36,10 @@ virtio_pool_init (struct virtio_slot_pool *p,
   p->slot_error = NULL;
   p->slot_waiters = NULL;
   p->pool_error_seq = 0;
+  p->collect_arg = NULL;
+  p->collect_queue = NULL;
+  p->collect_started = 0;
+  p->collect_stop = 0;
 
   pthread_mutex_init (&p->lock, NULL);
   pthread_cond_init (&p->cv, NULL);
@@ -128,6 +132,29 @@ void
 virtio_pool_release (struct virtio_slot_pool *p)
 {
   uint16_t i;
+
+  /* Stop the collector before any table is freed: it reaps under
+     p->lock, so joining here guarantees no reap runs into freed
+     state.  Drivers drain armed waiters and uninstall the IRQ
+     (device reset) before release, so the collector's progress
+     wait is already unwakeable by completions; the queue broadcast
+     below rouses it at once so the join does not wait out its
+     slice. */
+  if (p->collect_started)
+    {
+      __atomic_store_n (&p->collect_stop, 1, __ATOMIC_SEQ_CST);
+      if (p->collect_queue)
+        {
+          pthread_mutex_lock (&p->collect_queue->lock);
+          pthread_cond_broadcast (&p->collect_queue->cv);
+          pthread_mutex_unlock (&p->collect_queue->lock);
+        }
+      pthread_join (p->collect_thread, NULL);
+      free (p->collect_arg);
+      p->collect_arg = NULL;
+      p->collect_queue = NULL;
+      p->collect_started = 0;
+    }
 
   /* Release must not run under live waiters: a thread asleep in
      virtio_pool_wait_armed (or about to reap) touches the slot
@@ -480,4 +507,71 @@ virtio_pool_wait_slot (struct virtio_slot_pool *p, struct virtio_queue *q,
 {
   virtio_pool_arm_wait (p, slot);
   return virtio_pool_wait_armed (p, q, slot, timeout_sec, used);
+}
+
+/* Collector sleep slice: bounds how long a stop request can go
+   unnoticed when no completion wakes the wait.  Completions wake it
+   immediately through the queue condvar in the common case. */
+#define VIRTIO_POOL_COLLECT_SLICE_SEC 1
+
+struct virtio_pool_collect_arg
+{
+  struct virtio_slot_pool *pool;
+  struct virtio_queue *queue;
+};
+
+/* The 9p collector shape, shared: drain under the pool lock, arm at
+   the consumed position, then sleep on queue progress.  Every window
+   ends armed, so a waiter that reaps inline cannot strand this
+   thread asleep on a spent threshold, and every stored result is
+   broadcast on cv under lock for the armed waiters.  Exit only via
+   collect_stop (release), checked each pass and after each slice. */
+static void *
+virtio_pool_collect_main (void *arg)
+{
+  struct virtio_pool_collect_arg *a = arg;
+  struct virtio_slot_pool *p = a->pool;
+  struct virtio_queue *q = a->queue;
+
+  while (!__atomic_load_n (&p->collect_stop, __ATOMIC_SEQ_CST))
+    {
+      uint16_t token;
+
+      pthread_mutex_lock (&p->lock);
+      virtio_pool_reap_locked_impl (p, q);
+      pthread_mutex_unlock (&p->lock);
+
+      if (virtio_queue_arm_and_poll (q, &token))
+        continue;
+      virtio_queue_wait_progress (q, token, VIRTIO_POOL_COLLECT_SLICE_SEC);
+    }
+  return NULL;
+}
+
+error_t
+virtio_pool_collect_start (struct virtio_slot_pool *p,
+                           struct virtio_queue *q)
+{
+  struct virtio_pool_collect_arg *a;
+  error_t err;
+
+  if (p->collect_started)
+    return EALREADY;
+  a = malloc (sizeof *a);
+  if (!a)
+    return ENOMEM;
+  a->pool = p;
+  a->queue = q;
+  __atomic_store_n (&p->collect_stop, 0, __ATOMIC_SEQ_CST);
+  err = pthread_create (&p->collect_thread, NULL,
+                        virtio_pool_collect_main, a);
+  if (err)
+    {
+      free (a);
+      return err;
+    }
+  p->collect_arg = a;
+  p->collect_queue = q;
+  p->collect_started = 1;
+  return 0;
 }

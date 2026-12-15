@@ -50,13 +50,10 @@ vblk_req_init (struct vblk_dev *d)
                             &vblk_verbose, max_slots, VBLK_SLOT_SIZE,
                             d->reqq.num);
     if (!err)
-      /* Pool sleepers sleep on reqs.cv; the IRQ handler broadcasts
-         it via wake_cv under reqs.lock so an unreaped completion
-         still wakes them (see virtio_queue.wake_cv). */
-      {
-        d->reqq.wake_cv = &d->reqs.cv;
-        d->reqq.wake_lock = &d->reqs.lock;
-      }
+      /* The collector owns reaping: armed waiters are woken by
+         stored results under reqs.lock, never by an IRQ broadcast
+         reaching them directly. */
+      err = virtio_pool_collect_start (&d->reqs, &d->reqq);
   }
   if (err)
     {

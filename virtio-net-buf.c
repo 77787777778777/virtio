@@ -119,13 +119,10 @@ vnet_buf_init (struct vnet_dev *d)
                           VNET_TX_SLOTS, VNET_HDR_SIZE + VNET_FRAME_CAP,
                           d->txq.num);
   if (!err)
-    /* Pool sleepers sleep on txpool.cv; the IRQ handler broadcasts
-       it via wake_cv under txpool.lock so an unreaped completion
-       still wakes them (see virtio_queue.wake_cv). */
-    {
-      d->txq.wake_cv = &d->txpool.cv;
-      d->txq.wake_lock = &d->txpool.lock;
-    }
+    /* The collector owns reaping: armed TX waiters are woken by
+       stored results under txpool.lock, never by an IRQ broadcast
+       reaching them directly. */
+    err = virtio_pool_collect_start (&d->txpool, &d->txq);
   if (err)
     {
       vm_deallocate (mach_task_self (), (vm_address_t) d->rx_bufs,
