@@ -227,6 +227,16 @@ error_t virtio_queue_wait_progress_ms (struct virtio_queue *,
                                        uint16_t token, int timeout_ms);
 
 
+/* Stack size for helper threads spawned by the transport and drivers.
+   These threads run shallow IRQ dispatch, polling, or device-server loops.
+   A task that calls wire_task_self pins future mappings too, so the HTL
+   default 8 MiB stack would otherwise be faulted in and wired per thread. */
+#define VIRTIO_WORKER_STACK_SIZE (256 * 1024)
+
+/* Create THREAD running START(ARG) with VIRTIO_WORKER_STACK_SIZE. */
+error_t virtio_thread_create (pthread_t *thread, void *(*start) (void *),
+                              void *arg);
+
 /* Install/remove the interrupt handler (libirqhelp).  MSI-X is tried
    first (single vector for config and all queues); any MSI-X failure
    rolls the transport back to INTx and installs the INTx handler, so a

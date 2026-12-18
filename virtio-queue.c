@@ -71,6 +71,22 @@ virtio_dma_alloc (struct virtio_pci_dev *v, size_t size, void **vaddr,
 }
 
 error_t
+virtio_thread_create (pthread_t *thread, void *(*start) (void *), void *arg)
+{
+  pthread_attr_t attr;
+  error_t err;
+
+  err = pthread_attr_init (&attr);
+  if (err)
+    return err;
+  err = pthread_attr_setstacksize (&attr, VIRTIO_WORKER_STACK_SIZE);
+  if (!err)
+    err = pthread_create (thread, &attr, start, arg);
+  pthread_attr_destroy (&attr);
+  return err;
+}
+
+error_t
 virtio_queue_setup (struct virtio_pci_dev *v, struct virtio_queue *q,
                     uint16_t index)
 {
@@ -636,7 +652,7 @@ virtio_irq_install_intx (struct virtio_irq *irq, struct virtio_pci_dev *v)
       return EIO;
     }
 
-  err = pthread_create (&thread, NULL, irqhelp_server_loop, irq->irq);
+  err = virtio_thread_create (&thread, irqhelp_server_loop, irq->irq);
   if (err)
     {
       virtio_irq_uninstall (irq);
@@ -689,7 +705,7 @@ virtio_irq_install_msix (struct virtio_irq *irq, struct virtio_pci_dev *v,
     }
   irq->msix = 1;
 
-  err = pthread_create (&thread, NULL, irqhelp_server_loop, irq->irq);
+  err = virtio_thread_create (&thread, irqhelp_server_loop, irq->irq);
   if (err)
     {
       virtio_pci_msix_disable (v);

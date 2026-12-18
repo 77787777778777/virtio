@@ -563,8 +563,8 @@ virtio_pool_collect_start (struct virtio_slot_pool *p,
   a->pool = p;
   a->queue = q;
   __atomic_store_n (&p->collect_stop, 0, __ATOMIC_SEQ_CST);
-  err = pthread_create (&p->collect_thread, NULL,
-                        virtio_pool_collect_main, a);
+  err = virtio_thread_create (&p->collect_thread,
+                              virtio_pool_collect_main, a);
   if (err)
     {
       free (a);

@@ -535,7 +535,7 @@ vblk_machdev_run (struct vblk_dev **devs, int ndevs, mach_port_t next_task,
                 (unsigned long long) devs[i]->size_bytes);
 
   machdev_device_init ();
-  err = pthread_create (&t, NULL, vblk_device_server, NULL);
+  err = virtio_thread_create (&t, vblk_device_server, NULL);
   if (err)
     error (1, err, "cannot start the device server thread");
   pthread_detach (t);
