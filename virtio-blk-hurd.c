@@ -60,14 +60,16 @@ vblk_hurd_init (struct vblk_hurd *h, struct vblk_dev *d)
   h->records = d->size_bytes / h->record_size;
   h->size_bytes = h->records * h->record_size;
 
-  /* The Mach status array is int[], so extents wider than INT_MAX are
-     truncated for the consumer; libstore's run math would reject the
-     result anyway, so say so instead of reporting silently wrong size.
-     */
-  if (h->records > INT_MAX || h->size_bytes > INT_MAX)
+  /* libstore and storeio size block devices through DEV_GET_RECORDS,
+     whose int status carries the record count; that remains exact up
+     to INT_MAX records.  DEV_GET_SIZE's byte count wraps above INT_MAX
+     for ordinary multi-gigabyte disks, but that legacy flavor is only a
+     fallback, so only warn when the record count itself cannot be
+     represented.  */
+  if (h->records > INT_MAX)
     fprintf (stderr,
-             "virtio-blk: extents exceed the Mach int status width; "
-             "consumers see truncated values\n");
+             "virtio-blk: record count exceeds the Mach int status width; "
+             "consumers see truncated capacity\n");
   return 0;
 }
 
