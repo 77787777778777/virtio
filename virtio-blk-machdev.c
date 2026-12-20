@@ -32,6 +32,7 @@
 #include <stdarg.h>
 #include <stdint.h>
 #include <stdio.h>
+#include <stdlib.h>
 #include <string.h>
 
 #include <mach.h>
@@ -392,23 +393,46 @@ vblk_emul_map (void *d, vm_prot_t prot, vm_offset_t offset,
   return vblk_hurd_map (&p->hurd, prot, offset, size, pager, unmap);
 }
 
-/* S_startup_dosync (libmachdev) calls this at system shutdown.
-   Flush first, when the flush feature was negotiated, so the device
-   cache is durable; then quiesce: drain in-flight RPCs, reset the
-   device, and free the DMA pools before libmachdev's trivfs_goaway
-   exits the task.  Quiesce is terminal
-   (it seals the request gate), which is correct here because dosync
-   only fires on the shutdown path.  Without it the machdev build
-   freed nothing -- exit plus the kernel reclaiming the task was the
-   only teardown, racing the detached device-server thread.  */
+/* S_startup_dosync (libmachdev) calls this at system shutdown to make
+   data durable, not to take the block device offline.  The rest of the
+   system is still alive here: the filesystem has been switched to
+   read-only but may still serve reads until the kernel halts, so
+   sealing the request gate with vblk_dev_quiesce would fail those
+   still-needed reads with D_IO_ERROR (2500).  Freeze new writes first
+   so the flush covers every write admitted before this point, then
+   flush; reads and the flush itself stay usable.  Actual teardown is
+   deferred to the process-exit handler below.  */
 static void
 vblk_emul_sync (void)
 {
   int i;
 
   for (i = 0; i < machdev_ndevs; i++)
+    vblk_dev_freeze_writes (machdev_devs[i]);
+  for (i = 0; i < machdev_ndevs; i++)
     if (machdev_devs[i]->flush)
-      vblk_dev_flush (machdev_devs[i]);
+      {
+        error_t err = vblk_dev_flush (machdev_devs[i]);
+
+        if (err)
+          vblk_log ("virtio-blk: wd%d: shutdown flush failed: %d\n", i, err);
+      }
+}
+
+/* Clean teardown when the translator actually exits (trivfs_goaway
+   normal exit, or error exits): drain in-flight requests, reset the
+   device, remove the IRQ handler, and release the DMA pools.  System
+   halt does not exit the task before the kernel/Machine stops, so this
+   runs only on a real process exit.  */
+static int vblk_exit_cleaned;
+
+static void
+vblk_emul_exit_cleanup (void)
+{
+  int i;
+
+  if (__atomic_exchange_n (&vblk_exit_cleaned, 1, __ATOMIC_SEQ_CST))
+    return;
   for (i = 0; i < machdev_ndevs; i++)
     vblk_dev_quiesce (machdev_devs[i]);
 }
@@ -532,6 +556,8 @@ vblk_machdev_run (struct vblk_dev **devs, int ndevs, mach_port_t next_task,
   if (err)
     error (4, err, "virtio-blk device not usable");
   machdev_ndevs = found;
+  if (atexit (vblk_emul_exit_cleanup) != 0)
+    error (1, errno, "cannot register virtio-blk exit cleanup");
   if (next_task != MACH_PORT_NULL)
     for (i = 0; i < machdev_ndevs; i++)
       vblk_log ("virtio-blk: wd%d: device up, %llu bytes\n", i,

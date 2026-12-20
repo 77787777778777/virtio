@@ -189,6 +189,13 @@ struct vblk_dev {
   int stopping;
   int inflight;
 
+  /* Shutdown write gate: set under flush_lock before the shutdown
+     flush snapshot, so writes that already took a generation are
+     included in the flush while later writes fail with EROFS.  Reads
+     and the flush request itself remain allowed while the rest of
+     shutdown still needs them.  */
+  int writes_frozen;
+
   /* Flush barrier: every request takes a generation on entry and
     marks it done on exit, under flush_lock.  done_gen is the highest
     contiguous completed generation; flush_done_bits holds
@@ -281,6 +288,7 @@ error_t vblk_dev_read (struct vblk_dev *, uint64_t sector, void *data,
 error_t vblk_dev_write (struct vblk_dev *, uint64_t sector, const void *data,
                         size_t len, size_t *nwritten);
 error_t vblk_dev_flush (struct vblk_dev *);
+void vblk_dev_freeze_writes (struct vblk_dev *);
 const struct vblk_stats *vblk_dev_stats (struct vblk_dev *);
 
 /* virtio-blk-req.c */

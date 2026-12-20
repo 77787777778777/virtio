@@ -214,6 +214,22 @@ vblk_dev_flush (struct vblk_dev *d)
   return vblk_req_flush (d);
 }
 
+/* Close the write side of the request engine while leaving reads (and
+   the flush chain) usable for the remaining shutdown I/O.  Taking
+   flush_lock makes this atomic with generation assignment: every
+   write admitted before this call gets a generation included in the
+   following flush's snapshot, and every later write is refused before
+   it can post a chain.  Waking flush_cv releases writers parked on the
+   generation window so they recheck the gate promptly.  */
+void
+vblk_dev_freeze_writes (struct vblk_dev *d)
+{
+  pthread_mutex_lock (&d->flush_lock);
+  __atomic_store_n (&d->writes_frozen, 1, __ATOMIC_SEQ_CST);
+  pthread_cond_broadcast (&d->flush_cv);
+  pthread_mutex_unlock (&d->flush_lock);
+}
+
 void
 vblk_dev_quiesce (struct vblk_dev *d)
 {

@@ -497,6 +497,12 @@ vblk_selftest (int write_test)
       fprintf (stderr, "virtio-blk selftest: double open not refused\n");
       return EIO;
     }
+  err = vblk_hurd_init (&h_ro, &vblk);
+  if (err)
+    {
+      fprintf (stderr, "virtio-blk selftest: init RO handle: err %d\n", err);
+      return err;
+    }
   err = vblk_hurd_open (&h_ro, D_READ);
   if (err)
     {
@@ -623,6 +629,50 @@ vblk_selftest (int write_test)
           printf ("write/flush/read-back of sector 0 ok\n");
         }
     }
+
+  /* Shutdown write freeze: after the sync hook freezes writes, reads
+     and the flush chain must still work while new writes are refused. */
+  {
+    err = vblk_hurd_open (&h, vblk.ro ? D_READ : (D_READ | D_WRITE));
+    if (err)
+      {
+        fprintf (stderr, "virtio-blk selftest: open for freeze test: err %d\n",
+                 err);
+        return err;
+      }
+    vblk_dev_freeze_writes (&vblk);
+    memset (b, 0, sizeof b);
+    err = vblk_hurd_read (&h, 0, 0, b, sizeof b, &i);
+    if (err || i != (int) sizeof b)
+      {
+        fprintf (stderr, "virtio-blk selftest: frozen read failed: err %d "
+                 "(n %d)\n", err, i);
+        return err ? err : EIO;
+      }
+    if (!vblk.ro)
+      {
+        err = vblk_hurd_write (&h, 0, 0, a, sizeof a, &i);
+        if (err != D_READ_ONLY)
+          {
+            fprintf (stderr, "virtio-blk selftest: frozen write accepted: "
+                     "err %d\n", err);
+            return EIO;
+          }
+      }
+    err = vblk_hurd_set_status (&h, DEV_FLUSH_CACHE, NULL, 0);
+    if (vblk.flush ? err != 0 : err != D_INVALID_OPERATION)
+      {
+        fprintf (stderr, "virtio-blk selftest: frozen flush failed: err %d\n",
+                 err);
+        return EIO;
+      }
+    if (vblk_hurd_close (&h) || vblk_hurd_close (&h) != 0)
+      {
+        fprintf (stderr, "virtio-blk selftest: frozen close failed\n");
+        return EIO;
+      }
+    printf ("shutdown write freeze: reads stay available, new writes refused\n");
+  }
 
   printf ("offered features 0x%x, accepted 0x%x\n", vblk.offered,
           vblk.accepted);

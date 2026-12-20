@@ -36,6 +36,7 @@ vblk_req_init (struct vblk_dev *d)
   d->next_gen = 1;
   d->done_gen = 0;
   d->flush_done_bits = 0;
+  __atomic_store_n (&d->writes_frozen, 0, __ATOMIC_SEQ_CST);
   /* Clamp by descriptor cost, not just queue depth: the pool may
      reserve at most queue_num / VBLK_CHAIN_DESCS slots, or excess
      reservations could never be posted and would stall in the alloc
@@ -414,7 +415,9 @@ vblk_req_one (struct vblk_dev *d, uint32_t type, uint64_t sector,
      wedged: its lagging generations end at their own VBLK_TIMEOUT,
      which then advances the frontier and releases this wait).  No
      slot is held here, so a thread parked on teardown fails cleanly
-     without touching the pool.  */
+     without touching the pool.  The shutdown write gate shares this
+     lock so a frozen write cannot slip past the flush snapshot; reads
+     and flushes still take generations while only writes are refused.  */
   {
     struct timespec deadline;
     int werr = 0;
@@ -430,6 +433,13 @@ vblk_req_one (struct vblk_dev *d, uint32_t type, uint64_t sector,
             __atomic_fetch_sub (&d->inflight, 1, __ATOMIC_SEQ_CST);
             return EIO;
           }
+        if (type == VBLK_T_OUT
+            && __atomic_load_n (&d->writes_frozen, __ATOMIC_SEQ_CST))
+          {
+            pthread_mutex_unlock (&d->flush_lock);
+            __atomic_fetch_sub (&d->inflight, 1, __ATOMIC_SEQ_CST);
+            return EROFS;
+          }
         werr = virtio_cond_wait_deadline (&d->flush_cv, &d->flush_lock,
                                           &deadline);
         if (werr != 0)
@@ -440,6 +450,13 @@ vblk_req_one (struct vblk_dev *d, uint32_t type, uint64_t sector,
         pthread_mutex_unlock (&d->flush_lock);
         __atomic_fetch_sub (&d->inflight, 1, __ATOMIC_SEQ_CST);
         return ETIMEDOUT;
+      }
+    if (type == VBLK_T_OUT
+        && __atomic_load_n (&d->writes_frozen, __ATOMIC_SEQ_CST))
+      {
+        pthread_mutex_unlock (&d->flush_lock);
+        __atomic_fetch_sub (&d->inflight, 1, __ATOMIC_SEQ_CST);
+        return EROFS;
       }
     gen = d->next_gen++;
     pthread_mutex_unlock (&d->flush_lock);
