@@ -26,6 +26,10 @@
 /* Link-state bit from virtio_net_config.status (VIRTIO_NET_S_LINK_UP).  */
 #define VNET_STATUS_LINK_UP 1
 
+/* libshouldbeinlibc's wire.h is not installed in the cross prefix;
+   this matches its `error_t wire_task_self (void)`.  */
+extern error_t wire_task_self (void);
+
 static error_t
 vnet_dev_bring_up (struct vnet_dev *d, const char *override)
 {
@@ -42,6 +46,28 @@ vnet_dev_bring_up (struct vnet_dev *d, const char *override)
   err = virtio_pci_probe_transport (&d->pci, override, d->pci.transport_mode);
   if (err)
     return err;
+
+  /* A page fault in the irqhelp handler thread while the kernel waits for
+     device_intr_ack keeps the level-triggered line masked.  If virtio-blk
+     shares that line, paging the handler back in needs a disk completion
+     that the masked line cannot deliver, so the handler deadlocks until
+     the kernel's stale-unacked recovery unmasks it.  Wire only when the
+     root disk shares the line: pinning every page is costly, and an
+     unshared line cannot deadlock this way.  This runs after the probe
+     (which populated the PCI interrupt line) and before any driver thread
+     is created.  */
+  if (virtio_pci_irq_shared_with_blk (&d->pci))
+    {
+      err = wire_task_self ();
+      if (err)
+        {
+          fprintf (stderr, "virtio-net: cannot lock all memory: %s\n",
+                   strerror (err));
+          return err;
+        }
+      fprintf (stderr, "virtio-net: warning: irq %d is shared with "
+               "virtio-blk; wiring task memory\n", d->pci.dev->irq);
+    }
 
   virtio_pci_reset (&d->pci);
   virtio_pci_set_driver (&d->pci);

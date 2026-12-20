@@ -166,7 +166,7 @@ $(VIRTIO_BUILD_DIR)/virtio-blk: $(OBJSBLK)
 
 $(VIRTIO_BUILD_DIR)/virtio-net: $(OBJSNET)
 	@mkdir -p $(dir $@)
-	$(CC) $(CFLAGS) $^ -o $@ $(LDFLAGS) -pthread $(foreach LIB,$(LIBS_BLK),-l$(LIB))
+	$(CC) $(CFLAGS) $^ -o $@ $(LDFLAGS) -Wl,-z,stack-size=1048576 -pthread $(foreach LIB,$(LIBS_BLK),-l$(LIB))
 
 $(VIRTIO_BUILD_DIR)/virtio-gpu: $(OBJSGPU)
 	@mkdir -p $(dir $@)

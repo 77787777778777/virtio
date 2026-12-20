@@ -22,6 +22,12 @@
 #define PCI_REG_COMMAND 0x04
 #define PCI_COMMAND_IO 0x1
 #define PCI_COMMAND_MASTER 0x4
+/* PCI config Interrupt Line values that mean no routed line.  */
+#define PCI_IRQ_UNASSIGNED 255
+/* Virtio-blk PCI IDs: legacy 0x1001 and modern 0x1041 (0x1040 + virtio
+   device ID 2).  */
+#define VIRTIO_BLK_LEGACY_ID 0x1001
+#define VIRTIO_BLK_MODERN_ID 0x1041
 
 /* MSI-X capability Message Control, cap-relative offset 2.  The table
    size field (bits 10:0, vectors-1) is read-only here.  */
@@ -300,6 +306,50 @@ error_t
 virtio_pci_probe (struct virtio_pci_dev *v, const char *override)
 {
   return virtio_pci_probe_ex (v, override, NULL, 0);
+}
+
+/* Return nonzero if another virtio-blk PCI function is assigned the same
+   interrupt line as V.  The probe scan has already called pci_device_probe
+   on every function, so dev->irq reflects PCI_INTERRUPT_LINE.  A line that
+   is shared with the root disk is the deadlock case: an irq handler page
+   fault can mask the line whose completion is needed to page the handler
+   back in.  */
+int
+virtio_pci_irq_shared_with_blk (struct virtio_pci_dev *v)
+{
+  struct pci_slot_match match =
+    { PCI_MATCH_ANY, PCI_MATCH_ANY, PCI_MATCH_ANY, PCI_MATCH_ANY, 0 };
+  struct pci_device_iterator *iter;
+  struct pci_device *dev;
+  int irq, shared = 0;
+
+  if (!v->dev)
+    return 0;
+  irq = v->dev->irq;
+  if (irq <= 0 || irq == PCI_IRQ_UNASSIGNED)
+    return 0;
+
+  iter = pci_slot_match_iterator_create (&match);
+  if (!iter)
+    return 0;
+  while ((dev = pci_device_next (iter)) != NULL)
+    {
+      if (dev->vendor_id != VIRTIO_VENDOR_REDHAT_QUMRANET)
+        continue;
+      if (dev->device_id != VIRTIO_BLK_LEGACY_ID
+          && dev->device_id != VIRTIO_BLK_MODERN_ID)
+        continue;
+      if (dev->domain == v->dev->domain && dev->bus == v->dev->bus
+          && dev->dev == v->dev->dev && dev->func == v->dev->func)
+        continue;
+      if (dev->irq == irq)
+        {
+          shared = 1;
+          break;
+        }
+    }
+  pci_iterator_destroy (iter);
+  return shared;
 }
 
 /* Shared reset core for virtio_pci_reset and virtio_pci_quiesce: the

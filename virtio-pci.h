@@ -174,6 +174,11 @@ typedef int (*virtio_pci_match_fn) (struct virtio_pci_dev *v, void *arg);
 error_t virtio_pci_probe_match (struct virtio_pci_dev *, const char *override,
                                 virtio_pci_match_fn match, void *arg);
 
+/* Return nonzero if another virtio-blk PCI function shares V's PCI
+   interrupt line.  Used to decide whether a driver must wire itself before
+   taking a page fault that could mask the shared line.  */
+int virtio_pci_irq_shared_with_blk (struct virtio_pci_dev *);
+
 /* Handshake primitives; each device composes its own policy.  All are
    transport-dispatched (legacy port I/O or modern MMIO common config).  */
 void virtio_pci_reset (struct virtio_pci_dev *);

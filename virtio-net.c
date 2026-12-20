@@ -21,12 +21,46 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <sys/resource.h>
 #include <unistd.h>
 
 #include <device/net_status.h>
 
 #include "virtio-net.h"
 #include "virtio-pci-modern.h"
+
+/* Matches WIRED_SIGNAL_STACK_SIZE in libshouldbeinlibc's wire.h, which is
+   not installed in the cross prefix.  */
+#define VNET_SIGNAL_STACK_SIZE (512 * 1024)
+
+/* The Hurd signal thread is created by libc's DT_INIT with default pthread
+   attributes, so its stack size is read from RLIMIT_STACK.  main() runs
+   after that, and wire_task_self() lowering RLIMIT_STACK there is too late:
+   the signal thread already allocated its default 8 MiB stack, which
+   wire_task_self() would then fault in and pin.  A preinit_array runs
+   before any DSO constructor, including libc's _init, so lower the limit
+   here first.  */
+static void
+vnet_early_stack_limit (void)
+{
+  struct rlimit rl;
+  rlim_t keep = VNET_SIGNAL_STACK_SIZE;
+  const char *env = getenv ("HURD_WIRED_SIGNAL_STACK_SIZE");
+
+  if (env != NULL)
+    {
+      char *end = NULL;
+      unsigned long v = strtoul (env, &end, 0);
+
+      if (end != env && v > 0)
+        keep = (rlim_t) v;
+    }
+  rl.rlim_cur = rl.rlim_max = keep;
+  (void) setrlimit (RLIMIT_STACK, &rl);
+}
+
+static void (*const vnet_early_stack_limit_hook) (void)
+  __attribute__ ((section (".preinit_array"), used)) = vnet_early_stack_limit;
 
 const char *argp_program_version = "virtio-net 0.1";
 
@@ -362,8 +396,8 @@ selftest_traffic (struct vnet_dev *d)
 
   selftest_arp_frame (d, frame);
   __atomic_store_n (&d->stopping, 0, __ATOMIC_SEQ_CST);
-  err = pthread_create (&thread, NULL,
-                        (void *(*) (void *)) vnet_buf_rx_loop, d);
+  err = virtio_thread_create (&thread,
+                              (void *(*) (void *)) vnet_buf_rx_loop, d);
   if (err)
     return err;
   created = 1;
@@ -712,8 +746,9 @@ main (int argc, char **argv)
       /* The receive thread must run or rxq completions are never
          serviced; serve does not return, so the thread is left live and
          joined by vnet_dev_quiesce at teardown (trivfs_goaway).  */
-      err = pthread_create (&vnet.rx_thread, NULL,
-                            (void *(*) (void *)) vnet_buf_rx_loop, &vnet);
+      err = virtio_thread_create (&vnet.rx_thread,
+                                  (void *(*) (void *)) vnet_buf_rx_loop,
+                                  &vnet);
       if (err)
         error (4, err, "cannot start the receive thread");
       __atomic_store_n (&vnet.rx_created, 1, __ATOMIC_SEQ_CST);
@@ -732,8 +767,8 @@ main (int argc, char **argv)
        leaving a daemon behind that looks alive.  */
     error (4, err, "virtio-net device not usable");
 
-  err = pthread_create (&vnet.rx_thread, NULL,
-                        (void *(*) (void *)) vnet_buf_rx_loop, &vnet);
+  err = virtio_thread_create (&vnet.rx_thread,
+                              (void *(*) (void *)) vnet_buf_rx_loop, &vnet);
   if (err)
     error (1, err, "cannot start the receive thread");
   __atomic_store_n (&vnet.rx_created, 1, __ATOMIC_SEQ_CST);
