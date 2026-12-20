@@ -393,9 +393,10 @@ vblk_emul_map (void *d, vm_prot_t prot, vm_offset_t offset,
 }
 
 /* S_startup_dosync (libmachdev) calls this at system shutdown.
-   Flush first so the device cache is durable, then quiesce: drain
-   in-flight RPCs, reset the device, and free the DMA pools before
-   libmachdev's trivfs_goaway exits the task.  Quiesce is terminal
+   Flush first, when the flush feature was negotiated, so the device
+   cache is durable; then quiesce: drain in-flight RPCs, reset the
+   device, and free the DMA pools before libmachdev's trivfs_goaway
+   exits the task.  Quiesce is terminal
    (it seals the request gate), which is correct here because dosync
    only fires on the shutdown path.  Without it the machdev build
    freed nothing -- exit plus the kernel reclaiming the task was the
@@ -406,7 +407,8 @@ vblk_emul_sync (void)
   int i;
 
   for (i = 0; i < machdev_ndevs; i++)
-    vblk_dev_flush (machdev_devs[i]);
+    if (machdev_devs[i]->flush)
+      vblk_dev_flush (machdev_devs[i]);
   for (i = 0; i < machdev_ndevs; i++)
     vblk_dev_quiesce (machdev_devs[i]);
 }
@@ -493,9 +495,9 @@ vblk_machdev_run (struct vblk_dev **devs, int ndevs, mach_port_t next_task,
   error_t err;
   pthread_t t;
   int i;
+  int found = 0;
 
   machdev_devs = devs;
-  machdev_ndevs = ndevs;
   serving_name = name;
 
   /* Register before machdev_trivfs_init: it resumes the next task,
@@ -526,9 +528,10 @@ vblk_machdev_run (struct vblk_dev **devs, int ndevs, mach_port_t next_task,
      bootstrap contract at the top of this file).  In bootstrap mode
      stdio is on the console from here on, so error() output for a
      failed bring-up is visible.  */
-  err = vblk_start_devices (devs, ndevs, device);
+  err = vblk_start_devices (devs, ndevs, device, &found);
   if (err)
     error (4, err, "virtio-blk device not usable");
+  machdev_ndevs = found;
   if (next_task != MACH_PORT_NULL)
     for (i = 0; i < machdev_ndevs; i++)
       vblk_log ("virtio-blk: wd%d: device up, %llu bytes\n", i,

@@ -231,9 +231,11 @@ vblk_start_device (const char *override)
    each with a probe that excludes the addresses taken in earlier rounds.
    Fewer devices than slots is the normal case; at least one is required
    (the first probe failure is fatal).  The names wd0/vd0.. follow the
-   array order, so the grub root disk must be the first.  */
+   array order, so the grub root disk must be the first.  Store the
+   number of devices actually brought up in NFOUND.  */
 error_t
-vblk_start_devices (struct vblk_dev **devs, int ndevs, const char *override)
+vblk_start_devices (struct vblk_dev **devs, int ndevs, const char *override,
+                    int *nfound)
 {
   static char slots[VBLK_MAX_DISKS][16];
   const char *taken[VBLK_MAX_DISKS];
@@ -241,6 +243,8 @@ vblk_start_devices (struct vblk_dev **devs, int ndevs, const char *override)
   error_t err = 0;
   int i;
 
+  if (nfound)
+    *nfound = 0;
   for (i = 0; i < ndevs; i++)
     {
       struct pci_device *pci;
@@ -261,6 +265,8 @@ vblk_start_devices (struct vblk_dev **devs, int ndevs, const char *override)
         return err;
       ndev++;
     }
+  if (nfound)
+    *nfound = ndev;
   return 0;
 }
 

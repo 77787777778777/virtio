@@ -235,7 +235,7 @@ extern int vblk_verbose;
 /* virtio-blk.c */
 error_t vblk_start_device (const char *override);
 error_t vblk_start_devices (struct vblk_dev **devs, int ndevs,
-                            const char *override);
+                            const char *override, int *nfound);
 void vblk_stop_device (void);
 error_t vblk_selftest (int write_test);
 error_t vblk_status (const char *override);
