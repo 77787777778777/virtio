@@ -63,7 +63,8 @@
 
 #define VBLK_FEATURES \
   ((1u << VBLK_F_SIZE_MAX) | (1u << VBLK_F_SEG_MAX) | \
-   (1u << VBLK_F_RO) | (1u << VBLK_F_BLK_SIZE) | (1u << VBLK_F_FLUSH))
+   (1u << VBLK_F_RO) | (1u << VBLK_F_BLK_SIZE) | (1u << VBLK_F_FLUSH) | \
+   (1u << VIRTIO_RING_F_EVENT_IDX))
 
 /* struct virtio_blk_config field offsets, little-endian on the wire.
    Only capacity is unconditional; the rest are read only when the

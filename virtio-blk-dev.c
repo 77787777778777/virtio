@@ -40,6 +40,9 @@ vblk_dev_start_up (struct vblk_dev *d)
   err = virtio_queue_setup (&d->pci, &d->reqq, 0);
   if (err)
     return err;
+  virtio_queue_set_event_idx (&d->reqq,
+                              (d->accepted
+                               & (1u << VIRTIO_RING_F_EVENT_IDX)) != 0);
   err = vblk_req_init (d);
   if (err)
     return err;
