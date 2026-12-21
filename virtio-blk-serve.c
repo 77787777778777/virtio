@@ -81,6 +81,7 @@ vblk_handle_open (void *port, dev_mode_t mode)
                  p->name, err);
       return err;
     }
+  vblk_hurd_set_user_device_ktype (p->pi.port_right);
   return 0;
 }
 

@@ -25,7 +25,45 @@
 #include <limits.h>
 #include <stdio.h>
 
+#include <hurd.h>
+
 #include "virtio-blk.h"
+
+/* Mark the receive port as MACH_PORT_KTYPE_USER_DEVICE so device_write
+   out-of-line buffers use page lists instead of page map entries.  Page
+   lists keep the referenced pages busy, so they cannot be swapped out
+   while the request is in flight; otherwise the default pager can block
+   waiting for this device's reply while its own pageout buffer faults
+   back through the default pager (rumpdisk sets the same ktype).  */
+void
+vblk_hurd_set_user_device_ktype (mach_port_t port_right)
+{
+  mach_port_t host_priv = _hurd_host_priv;
+  kern_return_t err;
+
+  if (host_priv == MACH_PORT_NULL)
+    {
+      mach_port_t extra;
+
+      if (get_privileged_ports (&extra, NULL) != KERN_SUCCESS)
+        {
+          fprintf (stderr, "virtio-blk: cannot get host privilege port; "
+                   "swapping will be unreliable\n");
+          return;
+        }
+      mach_port_deallocate (mach_task_self (), extra);
+      host_priv = _hurd_host_priv;
+      if (host_priv == MACH_PORT_NULL)
+        return;
+    }
+
+  err = mach_port_set_ktype (host_priv, mach_task_self (), port_right,
+                             MACH_PORT_RIGHT_RECEIVE,
+                             MACH_PORT_KTYPE_USER_DEVICE);
+  if (err != KERN_SUCCESS)
+    fprintf (stderr, "virtio-blk: mach_port_set_ktype failed (%d); "
+             "swapping will be unreliable\n", (int) err);
+}
 
 /* libstore's device backend passes mode 0 for I/O and D_READ or
    D_READ|D_WRITE for open, with D_NOWAIT the only other bit it sets.

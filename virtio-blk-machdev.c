@@ -211,6 +211,8 @@ vblk_emul_open (mach_port_t reply_port, mach_msg_type_name_t reply_type,
       return err;
     }
 
+  vblk_hurd_set_user_device_ktype (p->pi.port_right);
+
   p->mode = mode;
   strcpy (p->name, name);
   p->dev.emul_data = p;

@@ -299,6 +299,7 @@ error_t vblk_req_rw (struct vblk_dev *, int is_write, uint64_t sector,
 error_t vblk_req_flush (struct vblk_dev *);
 
 /* virtio-blk-hurd.c */
+void vblk_hurd_set_user_device_ktype (mach_port_t port_right);
 error_t vblk_hurd_init (struct vblk_hurd *, struct vblk_dev *);
 error_t vblk_hurd_open (struct vblk_hurd *, int mode);
 error_t vblk_hurd_close (struct vblk_hurd *);
