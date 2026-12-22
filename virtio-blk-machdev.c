@@ -223,8 +223,9 @@ vblk_emul_open (mach_port_t reply_port, mach_msg_type_name_t reply_type,
      until device_close tears the port down.  */
   *devp = ports_get_right (p);
   *devicePoly = MACH_MSG_TYPE_MAKE_SEND;
-  vblk_log ("virtio-blk: opened \"%s\" (mode 0x%x)\n", name,
-            (unsigned) mode);
+  if (vblk_verbose)
+    vblk_log ("virtio-blk: opened \"%s\" (mode 0x%x)\n", name,
+              (unsigned) mode);
   return D_SUCCESS;
 }
 

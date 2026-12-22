@@ -221,10 +221,11 @@ vblk_req_one_locked (struct vblk_dev *d, uint32_t type, uint64_t sector,
           __atomic_fetch_add (&d->stats.errors, 1, __ATOMIC_RELAXED);
           if (err == ETIMEDOUT)
             fprintf (stderr, "virtio-blk: %s sector %llu: chain timeout "
-                     "(%ds), slot kept device-owned\n",
+                     "(%ds), slot kept device-owned; used_idx=%u last_used=%u\n",
                      type == VBLK_T_IN ? "read" : type == VBLK_T_OUT
                      ? "write" : "flush",
-                     (unsigned long long) sector, VBLK_TIMEOUT);
+                     (unsigned long long) sector, VBLK_TIMEOUT,
+                     (unsigned) *d->reqq.used_idx, (unsigned) d->reqq.last_used);
         }
       return err;
     }
