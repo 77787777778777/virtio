@@ -13,16 +13,16 @@
    armed on it (bounded by VBLK_MAX_REQ).
    Completion lookup is still by descriptor head through head2slot.
 
-   A device which is slow is waited for, for a free slot, for a
-   request's answer and at a flush's drain alike: every VBLK_LATE_SEC the
-   waiter looks at the ring, notifies the queue again in case a
-   notification was lost, and goes on.  It says so the first time, and
-   once more when the request is answered.  A host which stalls so costs
-   time, not an I/O error; in turn, a disk which never answers holds its
-   requests, and whoever waits for them, for ever.  Only stopping the
-   device (for a translator, a forced go-away) ends such a wait.  A request given up then keeps its slot
-   marked: the chain is still device-owned, so the buffers cannot be
-   reused.  */
+   A device which is slow is waited for, at the generation window, for a
+   free slot, for a request's answer and at a flush's drain alike: every
+   VBLK_LATE_SEC the waiter looks at the ring, notifies the queue again
+   in case a notification was lost, and goes on.  It says so the first
+   time, and once more when the request is answered.  A host which stalls
+   so costs time, not an I/O error; in turn, a disk which never answers
+   holds its requests, and whoever waits for them, for ever.  Only
+   stopping the device (for a translator, a forced go-away) ends such a
+   wait.  A request given up then keeps its slot marked: the chain is
+   still device-owned, so the buffers cannot be reused.  */
 
 #include <errno.h>
 #include <stdio.h>
@@ -198,6 +198,20 @@ vblk_req_alloc_slot (struct vblk_dev *d, uint16_t *slot_idx,
     }
 }
 
+/* True while some request holds a slot: it is at the device, or the answer
+   is on the way to its waiter.  */
+static int
+vblk_req_at_device (struct vblk_dev *d)
+{
+  int i, busy = 0;
+
+  pthread_mutex_lock (&d->reqs.lock);
+  for (i = 0; i < d->reqs.nslots && !busy; i++)
+    busy = d->reqs.slot_used[i];
+  pthread_mutex_unlock (&d->reqs.lock);
+  return busy;
+}
+
 /* Build, post, and await one chain.  Device RPCs run concurrently: the
    pool locks its own state and each waiter is armed per slot, so no
    engine-wide lock is taken.  DATA_LEN 0 means
@@ -208,7 +222,7 @@ vblk_req_alloc_slot (struct vblk_dev *d, uint16_t *slot_idx,
 static error_t
 vblk_req_one_locked (struct vblk_dev *d, uint32_t type, uint64_t sector,
                      uint32_t data_len, int data_writable, void *data,
-                     struct virtio_used_elem *used)
+                     struct virtio_used_elem *used, struct vblk_wait *wait)
 {
   struct virtio_buf bufs[3];
   uint64_t base;
@@ -217,10 +231,8 @@ vblk_req_one_locked (struct vblk_dev *d, uint32_t type, uint64_t sector,
   int n = 0;
   error_t err;
   uint8_t status;
-  struct vblk_wait wait = { .d = d, .type = type, .sector = sector };
 
-  clock_gettime (CLOCK_REALTIME, &wait.start);
-  err = vblk_req_alloc_slot (d, &slot_idx, &wait);
+  err = vblk_req_alloc_slot (d, &slot_idx, wait);
   if (err)
     return err;
 
@@ -270,7 +282,7 @@ vblk_req_one_locked (struct vblk_dev *d, uint32_t type, uint64_t sector,
     }
   err = virtio_pool_wait_armed_late (&d->reqs, &d->reqq, slot_idx,
                                      VBLK_LATE_SEC, used,
-                                     vblk_req_still_waiting, &wait);
+                                     vblk_req_still_waiting, wait);
   if (err)
     {
       if (err == EIO)
@@ -284,15 +296,15 @@ vblk_req_one_locked (struct vblk_dev *d, uint32_t type, uint64_t sector,
                      "%lds, the device is being stopped; slot kept "
                      "device-owned; used_idx=%u last_used=%u\n",
                      vblk_req_name (type), (unsigned long long) sector,
-                     vblk_req_seconds (&wait.start),
+                     vblk_req_seconds (&wait->start),
                      (unsigned) *d->reqq.used_idx, (unsigned) d->reqq.last_used);
         }
       return err;
     }
-  if (wait.late)
+  if (wait->late)
     fprintf (stderr, "virtio-blk: %s sector %llu: answered after %lds\n",
              vblk_req_name (type), (unsigned long long) sector,
-             vblk_req_seconds (&wait.start));
+             vblk_req_seconds (&wait->start));
 
   /* The used length must be a possible chain length (device-written
      status plus at most the data buffer).  */
@@ -456,6 +468,9 @@ vblk_req_one (struct vblk_dev *d, uint32_t type, uint64_t sector,
 {
   error_t err;
   uint64_t gen;
+  struct vblk_wait wait = { .d = d, .type = type, .sector = sector };
+
+  clock_gettime (CLOCK_REALTIME, &wait.start);
 
   /* Teardown gate: enter by CAS-incrementing inflight, but only
      while stopping is clear -- a separate check-then-increment would
@@ -485,14 +500,13 @@ vblk_req_one (struct vblk_dev *d, uint32_t type, uint64_t sector,
      while next_gen is a full window ahead of done_gen, sleep on
      flush_cv (broadcast by every frontier advance in
      vblk_req_gen_done) instead of taking a generation whose
-     completion could land outside the one-word bitset.  Unlike the
-     waits for the device this one is bounded: teardown (stopping)
-     fails it with EIO, and the deadline fails it with ETIMEDOUT rather
-     than spinning forever behind a frontier that never advances.  A
-     request which the device does not answer holds the frontier, so
-     with a full window behind it this is where new ones are refused.  No
-     slot is held here, so a thread parked on teardown fails cleanly
-     without touching the pool.  The shutdown write gate shares this
+     completion could land outside the one-word bitset.  A request
+     which the device does not answer holds the frontier, so this is a
+     wait for the device too, for as long as some request holds a slot.
+     With none holding one the frontier cannot advance any more, and the
+     request is refused with ETIMEDOUT.  Teardown (stopping) ends the
+     wait with EIO.  No slot is held here, so a thread parked on teardown
+     fails cleanly without touching the pool.  The shutdown write gate shares this
      lock so a frozen write cannot slip past the flush snapshot; reads
      and flushes still take generations while only writes are refused.  */
   {
@@ -500,7 +514,7 @@ vblk_req_one (struct vblk_dev *d, uint32_t type, uint64_t sector,
     int werr = 0;
 
     clock_gettime (CLOCK_REALTIME, &deadline);
-    deadline.tv_sec += VBLK_WINDOW_WAIT_SEC;
+    deadline.tv_sec += VBLK_LATE_SEC;
     pthread_mutex_lock (&d->flush_lock);
     while (d->next_gen - d->done_gen >= VBLK_GEN_WINDOW)
       {
@@ -519,8 +533,21 @@ vblk_req_one (struct vblk_dev *d, uint32_t type, uint64_t sector,
           }
         werr = virtio_cond_wait_deadline (&d->flush_cv, &d->flush_lock,
                                           &deadline);
-        if (werr != 0)
+        if (werr == ETIMEDOUT)
+          {
+            pthread_mutex_unlock (&d->flush_lock);
+            if (vblk_req_at_device (d))
+              {
+                vblk_req_late (&wait, "held behind unfinished requests");
+                clock_gettime (CLOCK_REALTIME, &deadline);
+                deadline.tv_sec += VBLK_LATE_SEC;
+                werr = 0;
+              }
+            pthread_mutex_lock (&d->flush_lock);
+          }
+        if (werr != 0 && d->next_gen - d->done_gen >= VBLK_GEN_WINDOW)
           break;
+        werr = 0;
       }
     if (werr != 0)
       {
@@ -528,10 +555,10 @@ vblk_req_one (struct vblk_dev *d, uint32_t type, uint64_t sector,
 
         pthread_mutex_unlock (&d->flush_lock);
         __atomic_fetch_sub (&d->inflight, 1, __ATOMIC_SEQ_CST);
-        fprintf (stderr, "virtio-blk: %s sector %llu: refused after %ds, "
-                 "%llu requests since the oldest unfinished one\n",
+        fprintf (stderr, "virtio-blk: %s sector %llu: refused, %llu "
+                 "requests since an unfinished one which holds no slot\n",
                  vblk_req_name (type), (unsigned long long) sector,
-                 VBLK_WINDOW_WAIT_SEC, (unsigned long long) behind);
+                 (unsigned long long) behind);
         return ETIMEDOUT;
       }
     if (type == VBLK_T_OUT
@@ -545,7 +572,7 @@ vblk_req_one (struct vblk_dev *d, uint32_t type, uint64_t sector,
     pthread_mutex_unlock (&d->flush_lock);
   }
   err = vblk_req_one_locked (d, type, sector, data_len, data_writable,
-                             data, used);
+                             data, used, &wait);
   vblk_req_gen_done (d, gen);
   __atomic_fetch_sub (&d->inflight, 1, __ATOMIC_SEQ_CST);
   return err;

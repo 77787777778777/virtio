@@ -114,10 +114,6 @@
    made good much sooner by the pool's collector.)  */
 #define VBLK_LATE_SEC 30
 
-/* Bound on the wait at the generation window below, after which the
-   request is refused.  */
-#define VBLK_WINDOW_WAIT_SEC 30
-
 /* Flush-barrier lag bound: generations are taken before the slot
    wait, so a thread starved for a slot does not bound how many
    later generations complete ahead of it.  Entry waits while
@@ -127,16 +123,18 @@
    in correct operation.  The gate is also the backpressure that
    keeps outstanding generations near the pool depth: without it,
    every concurrent RPC thread could hold a taken-but-unsubmitted
-   generation for as long as all slots are busy.  */
+   generation for as long as all slots are busy.  A request held here
+   waits for as long as any request holds a slot; with none it is
+   refused after VBLK_LATE_SEC, as a generation must have been lost.  */
 #define VBLK_GEN_WINDOW 32
 
 /* Poll cadence for in-flight requests to drain at teardown
    (milliseconds); slot waiting sleeps on the pool condvar.  */
 #define VBLK_DRAIN_POLL_MS 100
 
-/* Teardown drain bound.  Once stopping is set, a wait for the device
-   ends the next time its VBLK_LATE_SEC pass, and the window's wait
-   within its own bound, so this has to outlast both.  */
+/* Teardown drain bound.  Once stopping is set, a wait for the device,
+   and one at the window, ends the next time its VBLK_LATE_SEC pass, so
+   this only needs to outlast one.  */
 #define VBLK_DRAIN_TIMEOUT_SEC (VBLK_LATE_SEC + 5)
 
 /* I/O counters, printed at teardown and by --verbose completions.

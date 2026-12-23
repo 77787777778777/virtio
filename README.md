@@ -345,7 +345,8 @@ blk_size), keeps `DEV_GET_SIZE`/`DEV_GET_RECORDS` consistent by
 construction, maps `recnum` records to virtio sectors, and answers
 unexpected flavors/modes with `D_INVALID_OPERATION` rather than crashing.
 A request which the device does not answer is waited for without a
-bound, as is a free request slot and a flush's barrier: after 30 s the
+bound, as are a free request slot, a flush's barrier and the window which
+keeps that barrier's bookkeeping: after 30 s the
 driver says so once on the console, notifies the queue again every 30 s,
 and says how long the request took when it ends. A host which stalls so
 costs time, not I/O errors; a disk which never answers hangs its requests.
