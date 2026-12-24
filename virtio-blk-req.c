@@ -230,6 +230,10 @@ vblk_req_one_locked (struct vblk_dev *d, uint32_t type, uint64_t sector,
       return err;
     }
 
+  /* The slot is still ours.  It is freed only after the status and the
+     data have been taken out of it: until then no other request may
+     have its buffers.  */
+
   /* The used length must be a possible chain length (device-written
      status plus at most the data buffer).  */
   if (used->len == 0 || used->len > VBLK_SLOT_SIZE)
@@ -237,7 +241,8 @@ vblk_req_one_locked (struct vblk_dev *d, uint32_t type, uint64_t sector,
       fprintf (stderr, "virtio-blk: completion id %u (len %u) is not a "
               "posted chain\n", used->id, used->len);
       __atomic_fetch_add (&d->stats.bad_completions, 1, __ATOMIC_RELAXED);
-      return EIO;
+      err = EIO;
+      goto release;
     }
 
   status = (uint8_t) slot[VBLK_HDR_SIZE + VBLK_DATA_MAX];
@@ -249,16 +254,15 @@ vblk_req_one_locked (struct vblk_dev *d, uint32_t type, uint64_t sector,
                : "flush",
                (unsigned long long) sector, status);
       __atomic_fetch_add (&d->stats.errors, 1, __ATOMIC_RELAXED);
-      if (status == VBLK_S_IOERR)
-        return EIO;
-      if (status == VBLK_S_UNSUPP)
-        return EOPNOTSUPP;
-      return EIO;
+      err = status == VBLK_S_UNSUPP ? EOPNOTSUPP : EIO;
+      goto release;
     }
 
   if (data && data_writable)
     memcpy (data, slot + VBLK_HDR_SIZE, data_len);
-  return 0;
+ release:
+  virtio_pool_free_slot (&d->reqs, slot_idx);
+  return err;
 }
 
 /* Flush barrier bookkeeping.  Every chain takes the next generation
