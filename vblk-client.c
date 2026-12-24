@@ -14,6 +14,9 @@
        vblk-client write NODE REC FILE    write FILE (whole records), flush,
                                           read back and compare
        vblk-client check NODE             negative-contract assertions
+       vblk-client stress NODE THREADS SECONDS
+                                          read concurrently and check that
+                                          each sector holds its own number
 
    Exit status: 0 all assertions passed, 1 otherwise.  */
 
@@ -24,6 +27,9 @@
 #include <fcntl.h>
 #include <hurd.h>
 #include <mach.h>
+#include <pthread.h>
+#include <stdint.h>
+#include <time.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -63,7 +69,8 @@ parse_opt (int key, char *arg, struct argp_state *state)
 static const struct argp argp =
 {
   options, parse_opt,
-  "status NODE | read NODE REC COUNT | write NODE REC FILE | check NODE",
+  "status NODE | read NODE REC COUNT | write NODE REC FILE | check NODE | "
+  "stress NODE THREADS SECONDS",
   "Direct Mach device RPC client for the virtio-blk device translator"
 };
 
@@ -366,6 +373,117 @@ cmd_check (const char *node)
   return failures ? 1 : 0;
 }
 
+/* The image the stress command reads: every 512 byte sector is filled
+   with its own number, in words of eight bytes.  A read which returns the
+   data of another request shows as sectors with foreign numbers.  */
+#define STRESS_SECTOR 512
+#define STRESS_MAX_BYTES (64 * 1024)
+
+struct stress
+{
+  device_t dev;
+  unsigned long records;
+  unsigned int recsize;
+  time_t end;
+  pthread_mutex_t lock;
+  unsigned long long reads, sectors, wrong, errors;
+};
+
+static void *
+stress_thread (void *arg)
+{
+  struct stress *s = arg;
+  static unsigned int next_seed;
+  unsigned int seed = __atomic_add_fetch (&next_seed, 1, __ATOMIC_RELAXED);
+  unsigned long max_recs = STRESS_MAX_BYTES / s->recsize;
+
+  while (time (NULL) < s->end)
+    {
+      unsigned long n = 1 + rand_r (&seed) % max_recs;
+      unsigned long rec = rand_r (&seed) % (s->records - n + 1);
+      unsigned long long first = (unsigned long long) rec * s->recsize
+                                 / STRESS_SECTOR;
+      io_buf_ptr_t buf;
+      mach_msg_type_number_t nread;
+      unsigned long i, wrong = 0;
+      error_t err;
+
+      err = device_read (s->dev, 0, rec, n * s->recsize, &buf, &nread);
+      if (err)
+        {
+          pthread_mutex_lock (&s->lock);
+          if (s->errors++ < 5)
+            printf ("read error at record %lu: %s\n", rec, d_strerror (err));
+          pthread_mutex_unlock (&s->lock);
+          continue;
+        }
+      for (i = 0; i < nread / STRESS_SECTOR; i++)
+        {
+          const uint64_t *w = (const uint64_t *) (buf + i * STRESS_SECTOR);
+          unsigned int j;
+
+          for (j = 0; j < STRESS_SECTOR / sizeof *w; j++)
+            if (w[j] != first + i)
+              {
+                if (wrong++ == 0)
+                  {
+                    pthread_mutex_lock (&s->lock);
+                    if (s->wrong < 5)
+                      printf ("wrong: sector %llu of a read at %llu holds "
+                              "%llu\n", first + i, first,
+                              (unsigned long long) w[j]);
+                    pthread_mutex_unlock (&s->lock);
+                  }
+                break;
+              }
+        }
+      pthread_mutex_lock (&s->lock);
+      s->reads++;
+      s->sectors += nread / STRESS_SECTOR;
+      s->wrong += wrong;
+      pthread_mutex_unlock (&s->lock);
+      vm_deallocate (mach_task_self (), (vm_address_t) buf, nread);
+    }
+  return NULL;
+}
+
+static int
+cmd_stress (const char *node, int nthreads, int seconds)
+{
+  struct stress s = { .lock = PTHREAD_MUTEX_INITIALIZER };
+  dev_status_data_t sizes;
+  mach_msg_type_number_t count = DEV_STATUS_MAX;
+  pthread_t th[64];
+  error_t err;
+  int i;
+
+  if (nthreads < 1 || nthreads > 64 || seconds < 1)
+    error (1, EINVAL, "1 to 64 threads, at least one second");
+
+  err = open_device_ro (node, &s.dev);
+  if (err)
+    error (1, 0, "device_open %s: %s", node, d_strerror (err));
+  err = device_get_status (s.dev, DEV_GET_RECORDS, sizes, &count);
+  if (err || count != DEV_GET_RECORDS_COUNT)
+    error (1, 0, "DEV_GET_RECORDS: %s", d_strerror (err));
+  s.records = sizes[0];
+  s.recsize = sizes[1];
+  if (s.recsize < STRESS_SECTOR || s.recsize > STRESS_MAX_BYTES
+      || s.records <= STRESS_MAX_BYTES / s.recsize)
+    error (1, EINVAL, "record size %u x %lu records", s.recsize, s.records);
+
+  s.end = time (NULL) + seconds;
+  for (i = 0; i < nthreads; i++)
+    if (pthread_create (&th[i], NULL, stress_thread, &s))
+      error (1, errno, "pthread_create");
+  for (i = 0; i < nthreads; i++)
+    pthread_join (th[i], NULL);
+
+  printf ("reads %llu sectors %llu wrong %llu errors %llu\n",
+          s.reads, s.sectors, s.wrong, s.errors);
+  return s.wrong || s.errors || !s.reads ? 1 : 0;
+}
+
 int
 main (int argc, char **argv)
 {
@@ -373,7 +491,7 @@ main (int argc, char **argv)
 
   argp_parse (&argp, argc, argv, ARGP_IN_ORDER, &argi, 0);
   if (argi >= argc)
-    error (1, EINVAL, "missing subcommand (status|read|write|check)");
+    error (1, EINVAL, "missing subcommand (status|read|write|check|stress)");
 
   if (strcmp (argv[argi], "status") == 0 && argi + 2 == argc)
     return cmd_status (argv[argi + 1]);
@@ -385,6 +503,9 @@ main (int argc, char **argv)
                       argv[argi + 3]);
   if (strcmp (argv[argi], "check") == 0 && argi + 2 == argc)
     return cmd_check (argv[argi + 1]);
+  if (strcmp (argv[argi], "stress") == 0 && argi + 4 == argc)
+    return cmd_stress (argv[argi + 1], atoi (argv[argi + 2]),
+                       atoi (argv[argi + 3]));
 
   argp_help (&argp, stderr, ARGP_HELP_STD_USAGE, argv[0]);
   return 2;
