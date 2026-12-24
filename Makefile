@@ -262,7 +262,7 @@ $(VIRTIO_BUILD_DIR)/virtio-input-console.so: $(OBJSINPUT_CONSOLE) virtio-input-c
 
 $(VIRTIO_BUILD_DIR)/vblk-client: $(O)vblk-client.o
 	@mkdir -p $(dir $@)
-	$(CC) $(CFLAGS) $^ -o $@ $(LDFLAGS) $(foreach LIB,$(LIBS_CLIENT),-l$(LIB))
+	$(CC) $(CFLAGS) $^ -o $@ $(LDFLAGS) -pthread $(foreach LIB,$(LIBS_CLIENT),-l$(LIB))
 
 # vnet-client is a plain RPC client: file_name_lookup (hurduser),
 # device_* (machuser), vm_deallocate (mach).
