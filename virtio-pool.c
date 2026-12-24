@@ -234,6 +234,8 @@ virtio_pool_free_slot (struct virtio_slot_pool *p, uint16_t slot)
 {
   pthread_mutex_lock (&p->lock);
   p->slot_used[slot] = 0;
+  /* Submitters waiting for a free slot sleep on p->cv.  */
+  pthread_cond_broadcast (&p->cv);
   pthread_mutex_unlock (&p->lock);
 }
 
@@ -315,21 +317,22 @@ virtio_pool_reap_locked_impl (struct virtio_slot_pool *p,
         uint16_t slot = p->head2slot[used.id];
 
         p->head2slot[used.id] = VIRTIO_POOL_NO_SLOT;
-        p->slot_used[slot] = 0;
         if (p->slot_waiters[slot] > 0)
           {
+            /* The waiter has yet to look at the buffers, so the slot
+               stays reserved until it calls virtio_pool_free_slot.  */
             p->slot_result[slot] = used;
             p->slot_error[slot] = 0;
             p->slot_done[slot] = 1;
           }
         else
           {
+            /* Nobody will read this slot: it is free again.  */
+            p->slot_used[slot] = 0;
             p->slot_done[slot] = 0;
           }
-        /* A reap freed this slot: wake slot-waiters (and armed
-           waiters) sleeping on the pool condvar.  Done for both
-           branches -- with a waiter the slot is freed for reuse once
-           the result is collected, without one it is free now.  */
+        /* Wake the armed waiters, and submitters waiting for a slot which
+           this reap freed, sleeping on the pool condvar.  */
         pthread_cond_broadcast (&p->cv);
         if (p->slot_waiters[slot] > 0)
           {

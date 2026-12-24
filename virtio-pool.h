@@ -117,6 +117,9 @@ error_t virtio_pool_alloc_slot (struct virtio_slot_pool *p, uint16_t *slot);
    check and the sleep.  */
 error_t virtio_pool_alloc_slot_locked (struct virtio_slot_pool *p,
                                        uint16_t *slot);
+/* Give back a reserved slot: one which was never submitted, or one whose
+   wait returned 0, after the caller has taken everything out of its
+   buffers.  Wakes the submitters waiting for a slot.  */
 void virtio_pool_free_slot (struct virtio_slot_pool *p, uint16_t slot);
 
 static inline char *
@@ -171,14 +174,18 @@ void virtio_pool_disarm_wait (struct virtio_slot_pool *p, uint16_t slot);
    inline reaper) wakes this waiter by storing the result and
    broadcasting the pool condvar under the pool lock, and a recheck
    under that lock before sleeping covers a result stored in the
-   drain-to-sleep window.  */
+   drain-to-sleep window.  On 0 the slot is still the caller's, with the
+   device's answer in its buffers: free it with virtio_pool_free_slot
+   once that has been read.  After an error it must not be freed, as the
+   device may still own it; the reap of its late completion frees it.  */
 error_t virtio_pool_wait_armed (struct virtio_slot_pool *p,
                                 struct virtio_queue *q, uint16_t slot,
                                 int timeout_sec,
                                 struct virtio_used_elem *used);
 
 /* Arm and wait for SLOT's completion (opportunistic reap).  Returns 0
-   on success and fills *USED; ETIMEDOUT on timeout (slot stays in
+   on success and fills *USED, with the slot the caller's to free as for
+   virtio_pool_wait_armed; ETIMEDOUT on timeout (slot stays in
    flight).  */
 error_t virtio_pool_wait_slot (struct virtio_slot_pool *p,
                                struct virtio_queue *q, uint16_t slot,

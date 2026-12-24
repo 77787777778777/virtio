@@ -354,6 +354,10 @@ vnet_dev_tx (struct vnet_dev *d, const void *frame, size_t len)
 
   err = virtio_pool_wait_armed (&d->txpool, &d->txq, slot_idx,
                                 VNET_TX_TIMEOUT, &used);
+  /* Nothing is read back from a transmit slot.  Free it before taking
+     tx_lock: a submitter may hold that lock while it waits for a slot.  */
+  if (!err)
+    virtio_pool_free_slot (&d->txpool, slot_idx);
   __atomic_fetch_sub (&d->tx_inflight, 1, __ATOMIC_SEQ_CST);
 
   pthread_mutex_lock (&d->tx_lock);
