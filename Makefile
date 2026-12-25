@@ -288,11 +288,15 @@ $(VIRTIO_BUILD_DIR)/vser-client: $(O)vser-client.o
 DEFS_CPPFLAGS = $(MIGCPPFLAGS) -DDEVICE_ENABLE_DEVICE_OPEN_NEW \
                 -DHURD_SERVER=1 -DSERVERPREFIX=S_
 
+# One run of mig writes both the server (or user) stubs and their header,
+# which '&:' (GNU make 4.3) says.  With ':' make takes it for a rule for
+# each of the two, runs it twice, under -j at the same time, and a compiler
+# may read a file while the other run is writing it again.
 $(O)device.sdefsi: $(DEVICE_DEFS) mig-mutate.h
 	@mkdir -p $(dir $@)
 	$(MIG_CPP) $(DEFS_CPPFLAGS) -MD -MF $@.d $< -o $@
 
-$(O)deviceServer.c $(O)device_S.h: $(O)device.sdefsi
+$(O)deviceServer.c $(O)device_S.h &: $(O)device.sdefsi
 	@mkdir -p $(dir $@)
 	$(MIG) $(MIGCOMFLAGS) -sheader $(O)device_S.h -server $(O)deviceServer.c \
 	    -user /dev/null -header /dev/null $<
@@ -302,7 +306,7 @@ $(O)notify.sdefsi: $(HURD_INCLUDE)/mach/notify.defs
 	$(MIG_CPP) $(MIGCPPFLAGS) -DHURD_SERVER=1 -DSERVERPREFIX=S_ -MD -MF $@.d \
 	    $< -o $@
 
-$(O)notifyServer.c $(O)notify_S.h: $(O)notify.sdefsi
+$(O)notifyServer.c $(O)notify_S.h &: $(O)notify.sdefsi
 	@mkdir -p $(dir $@)
 	$(MIG) $(MIGCOMFLAGS) -sheader $(O)notify_S.h -server $(O)notifyServer.c \
 	    -user /dev/null -header /dev/null $<
@@ -319,7 +323,7 @@ $(O)vnet-device.sdefsi: $(DEVICE_DEFS) vnet-mutate.h
 	@mkdir -p $(dir $@)
 	$(MIG_CPP) $(DEFS_CPPFLAGS_NET) -MD -MF $@.d $< -o $@
 
-$(O)vnetDeviceServer.c $(O)vnet-device_S.h: $(O)vnet-device.sdefsi
+$(O)vnetDeviceServer.c $(O)vnet-device_S.h &: $(O)vnet-device.sdefsi
 	@mkdir -p $(dir $@)
 	$(MIG) $(MIGCOMFLAGS) -sheader $(O)vnet-device_S.h \
 	    -server $(O)vnetDeviceServer.c -user /dev/null -header /dev/null $<
@@ -328,7 +332,7 @@ $(O)vnet-notify.sdefsi: $(HURD_INCLUDE)/mach/notify.defs
 	@mkdir -p $(dir $@)
 	$(MIG_CPP) $(DEFS_CPPFLAGS_NET) -MD -MF $@.d $< -o $@
 
-$(O)vnetNotifyServer.c $(O)vnet-notify_S.h: $(O)vnet-notify.sdefsi
+$(O)vnetNotifyServer.c $(O)vnet-notify_S.h &: $(O)vnet-notify.sdefsi
 	@mkdir -p $(dir $@)
 	$(MIG) $(MIGCOMFLAGS) -sheader $(O)vnet-notify_S.h \
 	    -server $(O)vnetNotifyServer.c -user /dev/null -header /dev/null $<
@@ -345,7 +349,7 @@ $(O)vser-device.sdefsi: $(DEVICE_DEFS) vser-mutate.h
 	@mkdir -p $(dir $@)
 	$(MIG_CPP) $(DEFS_CPPFLAGS_SER) -MD -MF $@.d $< -o $@
 
-$(O)vserDeviceServer.c $(O)vser-device_S.h: $(O)vser-device.sdefsi
+$(O)vserDeviceServer.c $(O)vser-device_S.h &: $(O)vser-device.sdefsi
 	@mkdir -p $(dir $@)
 	$(MIG) $(MIGCOMFLAGS) -sheader $(O)vser-device_S.h \
 	    -server $(O)vserDeviceServer.c -user /dev/null -header /dev/null $<
@@ -354,7 +358,7 @@ $(O)vser-notify.sdefsi: $(HURD_INCLUDE)/mach/notify.defs
 	@mkdir -p $(dir $@)
 	$(MIG_CPP) $(DEFS_CPPFLAGS_SER) -MD -MF $@.d $< -o $@
 
-$(O)vserNotifyServer.c $(O)vser-notify_S.h: $(O)vser-notify.sdefsi
+$(O)vserNotifyServer.c $(O)vser-notify_S.h &: $(O)vser-notify.sdefsi
 	@mkdir -p $(dir $@)
 	$(MIG) $(MIGCOMFLAGS) -sheader $(O)vser-notify_S.h \
 	    -server $(O)vserNotifyServer.c -user /dev/null -header /dev/null $<
@@ -368,7 +372,7 @@ $(O)vser-device-request.sdefsi: $(HURD_INCLUDE)/device/device_request.defs vser-
 	@mkdir -p $(dir $@)
 	$(MIG_CPP) $(DEFS_CPPFLAGS_SER) -MD -MF $@.d $< -o $@
 
-$(O)vserDeviceRequestServer.c $(O)vser-device-request_S.h: $(O)vser-device-request.sdefsi
+$(O)vserDeviceRequestServer.c $(O)vser-device-request_S.h &: $(O)vser-device-request.sdefsi
 	@mkdir -p $(dir $@)
 	$(MIG) $(MIGCOMFLAGS) -sheader $(O)vser-device-request_S.h \
 	    -server $(O)vserDeviceRequestServer.c -user /dev/null -header /dev/null $<
@@ -381,7 +385,7 @@ $(O)vser-device-reply.sdefsi: $(HURD_INCLUDE)/device/device_reply.defs vser-muta
 
 $(O)vserDeviceReply.o: override CFLAGS += -I. -I$(HURD_SRC) $(O_INCLUDE)
 
-$(O)vserDeviceReply.c $(O)vser-device-reply_S.h: $(O)vser-device-reply.sdefsi
+$(O)vserDeviceReply.c $(O)vser-device-reply_S.h &: $(O)vser-device-reply.sdefsi
 	@mkdir -p $(dir $@)
 	$(MIG) $(MIGCOMFLAGS) -header $(O)vser-device-reply_S.h \
 	    -server /dev/null -user $(O)vserDeviceReply.c \
