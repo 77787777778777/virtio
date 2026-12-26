@@ -317,19 +317,24 @@ vnet_rx_recover_retired (struct vnet_dev *d)
   d->rx_nretired = j;
 }
 
-/* One legacy-path iteration (EVENT_IDX not enabled): block for one
-   completion, deliver it, batch-drain the rest, recover.  The wait
-   timeout is the lost-interrupt fallback and the teardown poll
+/* One legacy-path iteration (EVENT_IDX not enabled): retry spooled frames
+   and sleep for the interval they allow (VNET_RX_IDLE_MS when nothing is
+   spooled), then batch-drain the completions already available, recover.
+   The wait timeout is the lost-interrupt fallback and the teardown poll
    interval, so every error below continues the loop rather than
    spinning or exiting.  */
 static void
 vnet_buf_rx_legacy_once (struct vnet_dev *d)
 {
   struct virtio_used_elem used;
+  uint16_t token;
+  int sleep_ms;
   error_t err;
 
   vnet_rx_recover_retired (d);
-  err = virtio_queue_wait_used (&d->rxq, 1, &used);
+  sleep_ms = vnet_hurd_rx_retry (d);
+  token = virtio_queue_enable_used_cb_prepare (&d->rxq);
+  err = virtio_queue_wait_progress_ms (&d->rxq, token, sleep_ms);
   if (err == ETIMEDOUT)
     return;
   if (err)
@@ -339,7 +344,6 @@ vnet_buf_rx_legacy_once (struct vnet_dev *d)
       __atomic_fetch_add (&d->stats.bad_completions, 1, __ATOMIC_RELAXED);
       return;
     }
-  vnet_rx_one (d, &used, 1);
   /* Batch-drain any additional completions already available.  */
   for (;;)
     {
@@ -377,6 +381,7 @@ vnet_buf_rx_poll_once (struct vnet_dev *d)
   struct virtio_used_elem used;
   uint16_t token;
   unsigned drained;
+  int sleep_ms;
   error_t err;
 
   for (drained = 0; drained < VNET_RX_POLL_BUDGET; drained++)
@@ -419,13 +424,16 @@ vnet_buf_rx_poll_once (struct vnet_dev *d)
      recovery path (rare) kicked per post itself.  */
   if (drained)
     virtio_queue_notify (&d->rxq);
+  sleep_ms = vnet_hurd_rx_retry (d);
+  if (sleep_ms == 0)
+    return;
   if (virtio_queue_arm_and_poll (&d->rxq, &token))
     {
       d->stats.rx_rearm_races++;
       return;
     }
   d->stats.rx_idle_waits++;
-  err = virtio_queue_wait_progress (&d->rxq, token, 1);
+  err = virtio_queue_wait_progress_ms (&d->rxq, token, sleep_ms);
   if (err == 0 || err == ETIMEDOUT)
     {
       if (err == ETIMEDOUT)
