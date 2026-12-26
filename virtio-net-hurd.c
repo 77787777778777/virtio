@@ -85,6 +85,7 @@ vnet_hurd_init (struct vnet_hurd *h, struct vnet_dev *d)
   queue_init (&h->filters.if_snd_port_list);
   pthread_mutex_init (&h->lock, NULL);
   h->spool_head = h->spool_tail = h->spool_count = 0;
+  h->spool_stalled = 0;
   return 0;
 }
 
@@ -131,6 +132,7 @@ vnet_hurd_close (struct vnet_hurd *h)
      drain (registry -> h->lock order, as in rx_all). */
   pthread_mutex_lock (&h->lock);
   h->spool_head = h->spool_tail = h->spool_count = 0;
+  h->spool_stalled = 0;
   pthread_mutex_unlock (&h->lock);
   return 0;
 }
@@ -305,12 +307,15 @@ vnet_hurd_set_filter (struct vnet_hurd *h, mach_port_t receive_port,
   return err;
 }
 
+static void vnet_rx_spool_forget (struct vnet_hurd *h, mach_port_t dest);
+
 void
 vnet_hurd_dead_name (struct vnet_hurd *h, mach_port_t dead_port)
 {
   pthread_mutex_lock (&h->lock);
   remove_dead_filter (&h->filters, &h->filters.if_rcv_port_list, dead_port);
   remove_dead_filter (&h->filters, &h->filters.if_snd_port_list, dead_port);
+  vnet_rx_spool_forget (h, dead_port);
   pthread_mutex_unlock (&h->lock);
 }
 
@@ -432,13 +437,16 @@ vnet_rx_spool_push (struct vnet_hurd *h, mach_port_t dest,
   return 1;
 }
 
-/* Drain spooled frames FIFO with zero-timeout sends, stopping at the
-   first still-blocked entry (order must be kept).  The caller holds
-   h->lock.  Delivered counts accumulate into the caller's tally;
-   entries that deliver were already counted as failures when first
-   attempted, so the deliveries here are pure spool successes. */
+/* Drain spooled frames FIFO, stopping at the first still-blocked entry
+   (order must be kept).  The first send waits up to TIMEOUT_MS for room,
+   those behind it use timeout 0.  A delivery clears spool_stalled.
+   The caller holds h->lock.  Delivered counts accumulate into the
+   caller's tally; entries that deliver were already counted as failures
+   when first attempted, so the deliveries here are pure spool
+   successes.  */
 static void
-vnet_rx_spool_drain (struct vnet_hurd *h, int *delivered)
+vnet_rx_spool_drain (struct vnet_hurd *h, mach_msg_timeout_t timeout_ms,
+                     int *delivered)
 {
   struct net_rcv_msg m;
 
@@ -448,12 +456,34 @@ vnet_rx_spool_drain (struct vnet_hurd *h, int *delivered)
       mach_port_t dest = e->dest;
 
       vnet_build_rcv_msg (&m, (const char *) e->frame, e->len);
-      if (!vnet_rx_try_send (h, &m, dest, 0))
+      if (!vnet_rx_try_send (h, &m, dest, timeout_ms))
         break;
+      timeout_ms = 0;
       h->spool_head = (h->spool_head + 1) % VNET_RX_SPOOL_MAX;
       h->spool_count--;
+      h->spool_stalled = 0;
       (*delivered)++;
     }
+}
+
+/* Drop the spooled frames for DEST, whose receiver has died.  Nobody will
+   read them, the frames behind them would wait for ever, and DEST can soon
+   be the name of another port.  The caller holds h->lock.  */
+static void
+vnet_rx_spool_forget (struct vnet_hurd *h, mach_port_t dest)
+{
+  unsigned from = h->spool_head, to = from, n;
+
+  for (n = h->spool_count; n > 0; n--, from = (from + 1) % VNET_RX_SPOOL_MAX)
+    if (h->spool[from].dest == dest)
+      h->spool_count--;
+    else
+      {
+        if (to != from)
+          h->spool[to] = h->spool[from];
+        to = (to + 1) % VNET_RX_SPOOL_MAX;
+      }
+  h->spool_tail = to;
 }
 
 /* Deliver to one open handle: evaluate every registered filter and send
@@ -486,7 +516,7 @@ vnet_hurd_rx_one (struct vnet_hurd *h, const char *frame, size_t frame_len,
   if_port_list = &h->filters.if_rcv_port_list;
   pthread_mutex_lock (&h->lock);
   /* Older undelivered frames go first (FIFO per handle). */
-  vnet_rx_spool_drain (h, delivered);
+  vnet_rx_spool_drain (h, 0, delivered);
   FILTER_ITERATE (if_port_list, infp, nextfp, &infp->input)
     {
       mach_port_t dest;
@@ -537,8 +567,10 @@ vnet_hurd_rx_one (struct vnet_hurd *h, const char *frame, size_t frame_len,
         }
       else
         {
-          /* Spool for retry on the next frame instead of dropping:
-             a drop here costs the sender an RTO-scale stall. */
+          /* No room within the send's time limit: mark the handle stalled
+             so spool retries only use sends that do not wait until it
+             reads again, and spool the frame instead of dropping it. */
+          h->spool_stalled = 1;
           if (!vnet_rx_spool_push (h, dest, frame, frame_len))
             (*failed)++;
         }
@@ -571,6 +603,45 @@ vnet_hurd_rx_all (struct vnet_dev *dev, const char *frame, size_t frame_len)
   if (vnet_verbose)
     fprintf (stderr, "virtio-net: RX %zu-byte frame: %d delivered, "
              "%d failed\n", frame_len, delivered, failed);
+}
+
+/* Deliver spooled frames whose receivers have room again; the RX loop calls
+   this before it sleeps.  A receiver that is reading gets
+   VNET_RX_SEND_TIMEOUT_MS to make room for the next frame.  One that let such
+   a wait pass gets none until it reads again: the other handles must not wait
+   for it.  Returns for how many milliseconds the loop may sleep: 0 while a
+   receiver is reading and more frames wait for it.  */
+int
+vnet_hurd_rx_retry (struct vnet_dev *dev)
+{
+  struct vnet_hurd *h;
+  int sleep_ms = VNET_RX_IDLE_MS;
+
+  pthread_mutex_lock (&vnet_handles_lock);
+  for (h = vnet_handles; h; h = h->next)
+    if (h->dev == dev)
+      {
+        pthread_mutex_lock (&h->lock);
+        if (h->opened && h->spool_count > 0)
+          {
+            int delivered = 0;
+
+            vnet_rx_spool_drain (h, h->spool_stalled
+                                    ? 0 : VNET_RX_SEND_TIMEOUT_MS, &delivered);
+            if (delivered == 0)
+              h->spool_stalled = 1;
+            if (h->spool_count > 0)
+              {
+                int ms = delivered ? 0 : VNET_RX_SPOOL_RETRY_MS;
+
+                if (ms < sleep_ms)
+                  sleep_ms = ms;
+              }
+          }
+        pthread_mutex_unlock (&h->lock);
+      }
+  pthread_mutex_unlock (&vnet_handles_lock);
+  return sleep_ms;
 }
 
 /* Inband carries at most IO_INBAND_MAX (128) bytes and map is unused by

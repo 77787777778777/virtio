@@ -132,6 +132,11 @@
    drop, counted as a delivery failure.  */
 #define VNET_RX_SEND_TIMEOUT_MS 10
 
+/* How long both RX loops sleep when nothing is spooled, and how long
+   between retries of spooled frames whose receivers are not reading. */
+#define VNET_RX_IDLE_MS 1000
+#define VNET_RX_SPOOL_RETRY_MS 5
+
 /* Bounded retries for RX replenish after a slot detach (K3).  */
 #define VNET_RX_REPLENISH_RETRIES 3
 
@@ -247,6 +252,9 @@ struct vnet_hurd {
      lock; drained FIFO before each new frame so order is kept). */
   struct vnet_rx_spool_entry spool[VNET_RX_SPOOL_MAX];
   unsigned spool_head, spool_tail, spool_count;
+  /* Last retry for this handle's spool found no room: retry with
+     non-blocking sends only until a delivery succeeds. */
+  int spool_stalled;
 
   struct vnet_hurd *next;  /* registry of open handles, see rx_all */
 };
@@ -320,6 +328,10 @@ error_t vnet_hurd_set_filter (struct vnet_hurd *, mach_port_t receive_port,
    deliver_msg).  */
 void vnet_hurd_rx_all (struct vnet_dev *, const char *frame,
                        size_t frame_len);
+/* Deliver spooled frames before the RX loop sleeps.  Returns for how
+   many milliseconds the loop may sleep (0 if a receiver is reading and
+   frames are still waiting for it).  */
+int vnet_hurd_rx_retry (struct vnet_dev *);
 /* A receive port registered by a filter died; drop its filter from
    every open handle (the dead-name hook; the notify port does not
    identify which handle registered it).  */
