@@ -417,13 +417,20 @@ vvsock_send_control_locked (struct vvsock *d, struct vvsock_conn *c,
     return vvsock_post_packet_locked (d, c, op, flags, NULL, 0, slot);
   /* TX pool dry: control packets (RST/SHUTDOWN/RESPONSE) must not
      be silently dropped -- a lost RST leaves the peer hanging
-     until its timeout.  Retry briefly (2 x 5 ms, dropping d->lock
-     across the wait so other conns proceed).  Bounded tight: the
-     RX consumer calls this under d->lock, and a long stall here
+     until its timeout.  Retry briefly (2 x 5 ms).  Bounded tight:
+     the RX consumer calls this under d->lock, and a long stall here
      starves every other connection's delivery.  Beyond 10 ms the
      drop is counted (EAGAIN caller-visible for connect/shutdown;
      responder paths accept the loss -- Linux drops identically
-     when its send queue is full). */
+     when its send queue is full).
+
+     d->lock stays held across the wait: the pool is shared by all
+     connections, so a waiter which gave the lock away let the
+     connection be closed and its slot taken by a new one, and went
+     on with the stale pointer -- the packet carried the new
+     connection's addresses (tests/host/vsock-ctrl-wait.c).  The TX
+     consumer frees slots under tx_lock alone, so it still runs. */
+
   for (tries = 0; tries < 2 && slot < 0; tries++)
     {
       struct timespec slice;
@@ -435,10 +442,8 @@ vvsock_send_control_locked (struct vvsock *d, struct vvsock_conn *c,
           slice.tv_nsec -= 1000000000L;
         }
       pthread_mutex_lock (&d->tx_lock);
-      pthread_mutex_unlock (&d->lock);
       virtio_cond_wait_deadline (&d->tx_cv, &d->tx_lock, &slice);
       pthread_mutex_unlock (&d->tx_lock);
-      pthread_mutex_lock (&d->lock);
       slot = vvsock_tx_reserve (d);
     }
   if (slot < 0)
