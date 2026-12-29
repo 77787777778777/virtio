@@ -37,3 +37,4 @@ vser-device-reply_S.h
 virtio-vsock
 vvsock-client
 virtio-vsock-proxy
+tests/host/vsock-ctrl-wait
